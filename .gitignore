@@ -1,0 +1,7 @@
+target/
+out/
+data/
+secrets/
+__pycache__/
+.venv/
+prototype-python/

@@ -1,0 +1,53 @@
+#!/bin/sh
+# Once a day: summarise finished days into /state and put a digest of the newest one in /outbox.
+set -eu
+umask 077
+at=${LOGPIPE_AT:-6} # UTC hour from which yesterday's logs count as complete
+
+run_once() {
+  today=$1
+  mkdir -p /state/history
+  # after the first run, only recently written files can hold anything new
+  recent=
+  for last in /state/history/*.json; do :; done
+  if [ -e "$last" ]; then
+    # reaches back to the last day we have, however long this service was stopped
+    last=$(date -u -d "$(basename "$last" .json)" +%s)
+    recent="--modified-within $((($(date -u -d "$today" +%s) - last) / 86400 + 2))"
+  fi
+  # shellcheck disable=SC2086
+  logpipe scan /logs $recent --by-day /state/history --before "$today" --key-file /state/key || return 1
+
+  yesterday=$(date -u -d "$today - 1 day" +%F)
+  if [ ! -e "/state/history/$yesterday.json" ]; then
+    # silence is news: logging, or the service itself, may have stopped
+    echo "No readable log line is dated $yesterday. Did the logs, or the service, stop?" > /outbox/.notice.tmp
+    mv /outbox/.notice.tmp "/outbox/$yesterday.notice"
+  fi
+
+  set -- /state/history/*.json
+  [ -e "$1" ] || { echo "worker: no finished day in the logs yet"; return 0; }
+  while [ $# -gt 28 ]; do shift; done # four weeks are enough to compare with
+  for newest in "$@"; do :; done
+  day=$(basename "$newest" .json)
+  # one digest, so one model call, per day of logs
+  [ ! -e "/outbox/$day.digest.json" ] || { echo "worker: nothing newer than $day"; return 0; }
+  logpipe diff "$@" --mute /state/muted.txt > /outbox/.digest.tmp || return 1
+  mv /outbox/.digest.tmp "/outbox/$day.digest.json"
+  echo "worker: digest for $day"
+}
+
+while :; do
+  today=$(date -u +%F)
+  hour=$(date -u +%H)
+  if [ ! -e "/state/scanned-$today" ] && [ "${hour#0}" -ge "$at" ]; then
+    if run_once "$today"; then
+      rm -f /state/scanned-*
+      : > "/state/scanned-$today"
+    else
+      echo "worker: run failed, trying again in an hour" >&2
+      sleep 3600
+    fi
+  fi
+  sleep "${LOGPIPE_POLL:-300}"
+done

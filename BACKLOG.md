@@ -1,0 +1,29 @@
+# Backlog
+
+Ordered by what would hurt first on real, large logs.
+
+## Open
+
+| # | Item | Why |
+|---|------|-----|
+| 1 | Try it on real logs from different services | everything so far is synthetic or a public sample; nothing else here matters as much |
+| 2 | Find the message inside the raw line | costs 17 points on the held-out half of the benchmark |
+| 3 | Option to explain errors too | for services without an error tracker, leaving errors out is wrong |
+| 4 | Read one large file on several cores | reading and decompression use one core per run |
+| 5 | More model backends (OpenAI-compatible, local) | only Claude is implemented; each needs its host in the gateway |
+| 6 | Deliver the report (mail, chat, webhook) | today it is a file |
+| 7 | Lab: reproduce a finding with synthetic data and try the remedy | the second half of the [design](docs/design.md), not started |
+| 8 | A test for the worker's catch-up after downtime and its hourly retry | both work by design only |
+| 9 | Traces interleaved by several threads or containers in one stream | frames are attributed to the wrong event |
+
+## Done
+
+JSON, Docker and Kubernetes input. Isolated containers. Directories, rotated and gzipped logs. Time zones. About 20
+time formats. Stack traces. Merging patterns that differ only by a name. Muting. A notice when logs go silent. Loghub
+benchmark.
+
+## Deliberately not doing
+
+- Storing or searching logs. VictoriaLogs, Loki and others do that.
+- Acting on servers.
+- A web interface. The output is a text file.

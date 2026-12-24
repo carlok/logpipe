@@ -1,0 +1,80 @@
+#!/bin/sh
+# Builds everything in Podman and checks it end to end, with the offline model stand-in.
+# Needs network for the image build and for the two gateway checks. No model is called.
+# It uses its own compose project (logpipe-test) and ./data/test, and removes both afterwards.
+set -eu
+cd "$(dirname "$0")/.."
+
+# no login in the test's secrets folder, so nothing here can spend money
+export LOGPIPE_DATA=./data/test LOGPIPE_LOGS=./data/test/demo/logs LOGPIPE_SECRETS=./data/test/secrets
+export LOGPIPE_BACKEND=mock-deepseek LOGPIPE_AT=0 LOGPIPE_POLL=1
+compose() { podman compose -p logpipe-test "$@" 2>&1 | grep -v 'external compose provider' || true; }
+in_service() { podman compose -p logpipe-test exec -T "$@" 2>/dev/null; }
+fail() { echo "FAIL: $*" >&2; compose logs --tail 20 >&2; exit 1; }
+ok() { echo "ok: $*"; }
+cleanup() { podman rm -f -t 1 logpipe-test-quiet >/dev/null 2>&1 || true; compose down --timeout 3 >/dev/null; rm -rf ./data/test; }
+trap cleanup EXIT
+
+podman build -q --target test -t localhost/logpipe-test . >/dev/null || { echo "FAIL: test image"; exit 1; }
+podman run --rm --network none localhost/logpipe-test || { echo "FAIL: lint, tests or coverage"; exit 1; }
+ok "lint, tests and coverage inside a container without network"
+
+compose build -q >/dev/null
+for image in worker analyst gateway; do
+  podman image exists "localhost/logpipe-$image" || { echo "FAIL: no image for $image"; exit 1; }
+done
+ok "images built"
+
+mkdir -p data/test/secrets data/test/demo data/test/state data/test/outbox data/test/reports
+podman run --rm --network none -v "$PWD/data/test/demo:/demo" localhost/logpipe-worker logpipe synth /demo --seed 1
+# one rotated, gzipped log, as a real server would have
+gzip data/test/demo/logs/mail.log && mv data/test/demo/logs/mail.log.gz data/test/demo/logs/mail.log.1.gz
+
+# a second worker, whose logs stopped weeks ago
+mkdir -p data/test/quiet/logs data/test/quiet/state data/test/quiet/outbox
+echo '2026-12-01T10:00:00Z INFO hello' > data/test/quiet/logs/app.log
+podman run -d --rm --name logpipe-test-quiet --network none -e LOGPIPE_AT=0 -v "$PWD/data/test/quiet/logs:/logs:ro" \
+  -v "$PWD/data/test/quiet/state:/state" -v "$PWD/data/test/quiet/outbox:/outbox" localhost/logpipe-worker >/dev/null
+
+compose up -d >/dev/null
+# the synthetic logs end on 23 December, and reports are named after the day of the logs
+report=data/test/reports/2026-12-23.txt
+i=0
+while [ ! -s "$report" ]; do
+  i=$((i + 1)); [ $i -lt 60 ] || fail "no report after 60 s"
+  sleep 1
+done
+ok "report written: logs -> worker -> digest -> analyst -> report"
+grep -q '^Log report for 2026-12-23' "$report" || fail "unexpected report"
+grep -q 'status=bounced' data/test/outbox/2026-12-23.digest.json || fail "the gzipped log was not read"
+[ "$(ls data/test/state/history | wc -l)" -eq 14 ] || fail "expected 14 days of history"
+! grep -rqE '203\.0\.113\.[0-9]+' data/test/outbox data/test/reports || fail "an address reached the digest"
+ok "14 days of history, gzipped log read, no raw address past the worker"
+
+grep -q 'No readable log line' data/test/quiet/outbox/*.notice || fail "silent logs went unnoticed"
+ok "worker: says so when the logs go silent"
+
+[ "$(in_service worker ls /sys/class/net | tr -d '[:space:]')" = lo ] || fail "the worker has a network"
+ok "worker: no network"
+in_service analyst sh -c '[ ! -e /logs ] && [ ! -e /state ]' || fail "the analyst can see logs or the key"
+ok "analyst: sees neither logs nor the key"
+for service in worker analyst gateway; do
+  in_service "$service" grep -qE '^[^ ]+ / [^ ]+ ro[, ]' /proc/mounts || fail "$service can change its own files"
+done
+ok "all services: read-only filesystem"
+in_service analyst node /usr/local/lib/logpipe/probe.js || fail "network isolation of the analyst"
+ok "analyst: reaches the model API through the gateway, and nothing else"
+in_service analyst claude --version | grep -q 'Claude Code' || fail "no claude in the analyst"
+ok "analyst: claude is installed"
+rm data/test/reports/2026-12-23.txt
+LOGPIPE_BACKEND=claude compose up -d analyst >/dev/null
+i=0
+while [ ! -e data/test/reports/2026-12-23.failed ]; do
+  i=$((i + 1)); [ $i -lt 60 ] || fail "a call without a login should have failed"
+  sleep 1
+done
+sleep 4 # several polls
+tries=$(podman compose -p logpipe-test logs analyst 2>/dev/null | grep -c '2026-12-23 failed')
+[ "$tries" -eq 1 ] || fail "a failed call was tried $tries times"
+ok "analyst: a failed call is not repeated ($(head -c 120 data/test/reports/2026-12-23.failed | tr '\n' ' '))"
+echo "all checks passed"

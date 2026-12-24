@@ -1,0 +1,49 @@
+# Start with ./up.sh, stop with: podman compose down
+name: logpipe
+
+x-locked-down: &locked
+  init: true
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges]
+  restart: unless-stopped
+
+services:
+  worker:
+    <<: *locked
+    build: {context: ., dockerfile: Containerfile, target: worker}
+    image: localhost/logpipe-worker
+    network_mode: none
+    environment:
+      LOGPIPE_AT: ${LOGPIPE_AT:-6}
+      LOGPIPE_POLL: ${LOGPIPE_POLL:-300}
+    volumes:
+      - ${LOGPIPE_LOGS:-./data/logs}:/logs:ro
+      - ${LOGPIPE_DATA:-./data}/state:/state
+      - ${LOGPIPE_DATA:-./data}/outbox:/outbox
+
+  analyst:
+    <<: *locked
+    build: {context: ., dockerfile: Containerfile, target: analyst}
+    image: localhost/logpipe-analyst
+    networks: [inside]
+    depends_on: [gateway]
+    environment:
+      HTTPS_PROXY: http://gateway:8888
+      LOGPIPE_BACKEND: ${LOGPIPE_BACKEND:-claude}
+      LOGPIPE_POLL: ${LOGPIPE_POLL:-30}
+    tmpfs: [/tmp]
+    volumes:
+      - ${LOGPIPE_DATA:-./data}/outbox:/outbox:ro
+      - ${LOGPIPE_DATA:-./data}/reports:/reports
+      - ${LOGPIPE_SECRETS:-./secrets}:/run/secrets:ro
+
+  gateway:
+    <<: *locked
+    build: {context: ., dockerfile: Containerfile, target: gateway}
+    image: localhost/logpipe-gateway
+    networks: [inside, outside]
+
+networks:
+  inside: {internal: true}
+  outside: {}

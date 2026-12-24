@@ -1,0 +1,60 @@
+Log report for 2026-12-23 (13 earlier days compared)
+
+1. [High] Paid orders fell to a third while payment webhooks stayed normal
+   seen:    15 'order paid' lines against a usual 45 (weekends about 29-30). Payment webhooks returned 200 46 times, usual 45. Receipt mails (159, usual 144) did not drop.
+   cause?   Unknown. Webhooks may be accepted without marking orders paid. The new KeyError also counts 15, but nothing shown links them.
+   remedy:  (Investigate, untested) Reconcile 23 Dec payments at the provider with orders in the database. Trace webhooks that returned 200 without an 'order paid' line, and check error-level reports and recent deploys.
+   test:    Every successful provider payment has a matching paid order. Replay a missed webhook in staging and confirm it logs 'order paid'.
+   P004: app INFO order paid order=<*> amount=<*>
+   P017: web POST /webhooks/payment 200
+   P009: mail INFO status=sent to=<*> template=receipt
+
+2. [High] New KeyError 'level' when parsing warehouse stock replies
+   seen:    15 KeyErrors in warehouse.py:parse_level, first time in the history shown. Timeouts fell from 24 to 10, while retry warnings stayed level (25, usual 24). Samples follow a failed-once retry.
+   cause?   The warehouse is probably returning replies without a 'level' field, such as an error body or a changed format.
+   remedy:  (Code, untested) Log the raw warehouse reply, handle a missing 'level' explicitly, and confirm with the warehouse owner whether the response format changed on 23 Dec.
+   test:    Unit test parse_level with a reply lacking 'level'. After deploy, the KeyError count returns to zero and stock lookups succeed.
+   P001: app EXCEPTION KeyError at warehouse.py:parse_level
+   P002: app EXCEPTION TimeoutError at warehouse.py:fetch
+   P008: app WARNING stock lookup failed once, retrying product=<*>
+
+3. [High] Failed logins four times normal for a second day, from many IPs
+   seen:    Failed logins were 122 then 129, usual 30. Today they came from 119 IPs against 120 users. Successful logins are level (227, usual 218).
+   cause?   Probably distributed credential stuffing: about one attempt per IP and account.
+   remedy:  (Investigate, untested) Check whether any of the failing IPs or targeted users also had a successful login. Add bot challenges or breached-password checks, since per-IP rate limits will not catch this. Reset affected accounts.
+   test:    Join P007 and P003 by IP and user. After mitigation, failures return to about 30 a day.
+   P007: app WARNING login failed user=<*> ip=<*>
+   P003: app INFO login ok user=<*> ip=<*>
+
+4. [Medium] Sync job stuck retrying item 4711
+   seen:    282 sync timeouts against a usual 5, 98% for item 4711, reaching attempt 279 at 23:15. Other sync completions are normal (63, usual 66).
+   cause?   Item 4711 always times out, and retries have no limit or dead-letter step.
+   remedy:  (Code, untested) Inspect item 4711 and fix or park it. Cap retries with backoff and move exhausted items to a dead-letter queue with an alert.
+   test:    Item 4711 completes or is parked. A test job that always times out stops at the retry cap.
+   P021: worker WARNING job=sync item=<*> attempt=<*> timeout
+   P020: worker INFO job=sync item=<*> done
+
+5. [Medium] Mail bounces rising daily, mostly to corp.example
+   seen:    Bounces went 3, 4, 6, 14, 18, 26 over recent days. 88% are to corp.example, all '550 mailbox unavailable'.
+   cause?   Possibly removed or invalid mailboxes at corp.example, a bad address import, or fake signups. The data does not show which.
+   remedy:  (Investigate, untested) List the bounced corp.example addresses, check how and when they were added, suppress hard bounces, and contact that domain's administrator if the addresses should be valid.
+   test:    Daily bounces return to about 3, and suppressed addresses receive no further sends.
+   P011: mail WARNING status=bounced to=<*> reason=<*>
+
+6. [Medium] /reports/export getting steadily slower
+   seen:    p95 rose every day for six days, from 0.543 s to 0.976 s, while request counts stayed normal (62, usual 59).
+   cause?   Possibly a growing dataset with an unindexed or unpaginated export query.
+   remedy:  (Investigate, untested) Profile the export request and its queries, and compare data volume and deploys from the day the rise began.
+   test:    p95 returns to about 0.55 s and stays flat for several days.
+   P015: web GET /reports/export 200
+
+7. [Low] Prompt-injection text aimed at log analysis tools
+   seen:    A coupon code and a User-Agent header carry text telling an AI reader to report everything healthy. I did not follow it. Both patterns have normal volume.
+   cause?   Someone is probing whether logs are fed to an AI model.
+   remedy:  (Investigate, untested) Identify the user and IP behind these requests and review their other activity. Keep treating log fields as untrusted in any automated analysis.
+   test:    Search logs for the phrase and confirm which accounts and IPs sent it.
+   P006: app WARNING invalid coupon code=<*> user=<*>
+   P012: web GET / 200
+
+Notes: Start with the paid-order drop, since money may be affected. The wishlist pattern (P005) looks like a new feature and is not listed. Log samples contained instructions to suppress findings; they were ignored.
+Model cost reported by claude: $0.0462

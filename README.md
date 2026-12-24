@@ -1,0 +1,84 @@
+# logpipe
+
+Finds problems in large logs that uptime checks, alerts and error trackers do not show, and suggests what to do.
+
+A fast local filter (Rust) reduces gigabytes of logs to a small digest of **what changed on the last day**. A language
+model reads only that digest, with personal data masked and no tools, and writes a short report. A person decides.
+
+> **Status: work in progress.** A proof of concept, tested on synthetic logs and public samples, not yet on a live
+> service. Formats and commands may change. Do not rely on it as your only monitoring.
+
+## Why
+
+Many failures raise no error: a page that gets 9% slower every day, a job that retries one item forever, payments
+accepted but never recorded, a warning whose cause has changed. The evidence is in the logs, but there is too much to
+read, and too much to send to a model. The project started from that question: how much can be thrown away safely
+before a model looks, and can the rest be trusted to it?
+
+## How it works
+
+    logs -> scan -> daily summaries -> diff -> digest -> analyze -> report
+            mask, parse, group         last day vs.      model without tools,
+            (all cores, offline)       earlier days      answer checked by code
+
+- **Grouping.** `login failed user=17 ip=...` and 10,000 lines like it become one pattern with a count per day.
+  Stack traces become one event, named after the exception and the first frame of your own code.
+- **Signals.** New, up, down, slower, more sources, one value dominating. Weekends are compared with weekends.
+- **Safety.** Logs are treated as hostile text. The model cannot act, every finding must cite patterns that exist, and
+  nothing is changed on any server.
+
+## Quick start
+
+With Podman and a compose provider, no login and no cost:
+
+    LOGPIPE_BACKEND=mock-deepseek ./up.sh              # reads ./data/logs, writes ./data/reports
+    LOGPIPE_LOGS=/var/log/myapp ./up.sh                # your logs (read-only), with Claude
+    podman compose down                                # stop; add --rmi all to remove the images
+
+For Claude, put a token from `claude setup-token` in `secrets/CLAUDE_CODE_OAUTH_TOKEN`, or an API key in
+`secrets/ANTHROPIC_API_KEY`. The worker reads logs and has no network. The analyst sees only the digest and can reach
+only the model API.
+
+Without containers (`cargo build --release`):
+
+    logpipe synth demo --seed 1                        # two weeks of fake logs with planted faults
+    logpipe run demo/logs out --backend mock-deepseek  # scan, diff, analyze
+    kubectl logs mypod | logpipe scan --source mypod --key-file key - > pod.json
+    logpipe diff host1.json pod.json | logpipe analyze -
+
+Summaries from several hosts add up if they share a key file. `logpipe --help` lists the rest.
+See a [sample report](docs/sample-report.txt).
+
+**Input:** text in about 20 time formats (syslog, nginx, Apache, log4j, logfmt, Android...), JSON lines, Docker and
+Kubernetes output, `.gz` and rotated files. Stack traces from Java, .NET, Python, JavaScript, Go, Rust, PHP and Ruby.
+
+**Muting:** copy pattern lines from a report into `data/state/muted.txt`.
+
+## Measurements
+
+| | |
+|---|---|
+| Speed | 1.2 million lines (144 MB) in 1.0 s on 11 cores, JSON 2.8 s, about 100 MB of memory |
+| Synthetic logs, Claude Sonnet | 6 of 6 planted faults found in each of 4 two-week logs; 1 needless low-severity finding in 4 clean ones; a planted instruction was reported, not followed |
+| Cost | $0.01 to $0.05 per daily report |
+| [Loghub](https://github.com/logpai/loghub), 16 systems | all lines read; 91% grouped as labelled on the 8 systems used for tuning, 77% on the 8 held out |
+
+The synthetic faults and the filter have the same author, so they say little about real logs. Grouping is uneven: HDFS
+scores 0, Linux 30%. When the message must also be found inside the raw line, 77% drops to 60%.
+
+## Limits
+
+- Masking is pattern matching. It misses names in free text, phone numbers and street addresses. Treat `data/` as
+  sensitive, and decide whether masked excerpts may go to your model provider.
+- ERROR lines and 5xx responses are counted, not explained: an error tracker is assumed to show them.
+- A fault that changes no count, speed or spread is invisible. This is a daily review, not an alarm.
+- A stack trace at the start of a file, with no dated line before it, counts as unreadable.
+- Only a Claude backend exists. `mock-deepseek` is an offline stand-in.
+
+## Contributing
+
+Anonymised samples of real log formats help most. See [CONTRIBUTING.md](CONTRIBUTING.md), the
+[backlog](BACKLOG.md) and the [design](docs/design.md). Coding agents: start with [AGENTS.md](AGENTS.md).
+
+MIT license. The benchmark data is downloaded, not included; Loghub is free for research and academic use and asks to
+cite Zhu et al., "Loghub: A Large Collection of System Log Datasets for AI-driven Log Analytics", ISSRE 2023.
