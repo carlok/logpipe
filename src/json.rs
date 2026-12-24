@@ -20,11 +20,10 @@ const LEVEL: &[&str] = &["level", "severity", "lvl", "loglevel", "levelname"];
 const MESSAGE: &[&str] = &["msg", "message", "log"];
 /// Fields that say what kind of thing happened; their words belong to the pattern.
 const KIND: &[&str] = &["action", "component", "event", "job", "operation", "status", "template", "type"];
-/// The path of a request: first what was asked for, then names that may only mean the handler.
-const PATH: &[&str] = &[
-    "url", "path", "uri", "requesturl", "requesturi", "requestpath", "urlpath", "uripath", "httptarget", "httproute", "route",
-    "endpoint",
-];
+/// The path of a request.
+const PATH: &[&str] = &["url", "path", "uri", "requesturl", "requesturi", "requestpath", "urlpath", "uripath", "httptarget"];
+/// Used only where no field above exists, and only if it holds a path: it may be the name of a handler.
+const HANDLER: &[&str] = &["httproute", "route", "endpoint"];
 const STACK: &[&str] = &["stack", "stacktrace", "exception", "excinfo", "exctext", "throwable", "backtrace"];
 const IP: &[&str] = &["ip", "remoteaddr", "remoteip", "clientip", "sourceip", "remoteaddress", "clientaddress"];
 const SECRET_PARTS: &[&str] = &[
@@ -176,7 +175,10 @@ fn request(object: &Map<String, Value>) -> Option<Request> {
     let find = |names: &[&str]| places.iter().find_map(|place| get(place, names));
     let status = text_of(find(&["status", "statuscode", "httpstatus", "httpstatuscode", "httpresponsestatuscode"])?)?.parse().ok().filter(|s| (100..600).contains(s))?;
     let method = find(&["method", "requestmethod", "httpmethod", "httprequestmethod", "verb"])?.as_str()?;
-    let url = find(PATH)?.as_str()?;
+    let url = match find(PATH) {
+        Some(url) => url.as_str()?,
+        None => find(HANDLER)?.as_str().filter(|path| path.starts_with('/'))?,
+    };
     let valid = !method.is_empty() && method.len() <= 10 && method.bytes().all(|b| b.is_ascii_alphabetic());
     valid.then(|| Request { method: method.to_ascii_uppercase(), url: url.to_string(), status })
 }
@@ -462,6 +464,16 @@ mod tests {
         // the address that was asked for says more than the name of a handler
         let both = json!({"time": 1798797600, "method": "GET", "route": "orders.show", "path": "/orders/7", "status": 200});
         assert_eq!(event_of(both).pattern, "app GET /orders/{id} 200");
+        let nested = json!({"time": 1798797600, "method": "GET", "route": "/x/:id", "req": {"url": "/orders/7"}, "status": 200});
+        assert_eq!(event_of(nested).pattern, "app GET /orders/{id} 200");
+    }
+
+    #[test]
+    fn the_name_of_a_handler_is_not_a_path() {
+        for name in ["route", "endpoint", "http.route"] {
+            let e = event_of(json!({"time": 1798797600, "level": "info", "msg": "request done", "method": "GET", name: "users.show", "status": 200}));
+            assert!(e.pattern.starts_with("app INFO request done"), "{name}: {}", e.pattern);
+        }
     }
 
     #[test]
