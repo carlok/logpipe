@@ -23,6 +23,19 @@ const FAULTS: [(&str, &str, &str); 6] = [
     ("F6", "a swallowed exception changed its kind", "KeyError"),
 ];
 
+/// Error-level faults, planted on request. The second is there every day, in clean weeks too.
+const ERROR_FAULTS: [(&str, &str, &str); 2] = [
+    ("F7", "a new error", "invoice|Invoice"),
+    ("F8", "the same error every day", "checkout"),
+];
+
+pub struct Options {
+    pub faults: bool,
+    pub scale: u32,
+    pub json: bool,
+    pub errors: bool,
+}
+
 #[derive(Serialize, Deserialize)]
 pub struct Fault {
     pub id: String,
@@ -102,6 +115,16 @@ impl Day {
         (t, Value::Object(object).to_string())
     }
 
+    fn traced(&self, t: u32, level: &str, message: &str, trace: &str) -> (u32, String) {
+        let (t, line) = self.plain(t, level, message);
+        if !self.json {
+            return (t, format!("{line}\n{trace}"));
+        }
+        let mut object: Map<String, Value> = serde_json::from_str(&line).expect("written above");
+        object.insert("exc_info".into(), trace.into());
+        (t, Value::Object(object).to_string())
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn request(&mut self, t: u32, ip: &str, method: &str, path: &str, status: u32, seconds: f64, agent: &str) {
         if self.json {
@@ -139,7 +162,8 @@ fn email(rng: &mut Rng, domain: Option<&str>) -> String {
     format!("user{user}.mail@{domain}")
 }
 
-fn day(rng: &mut Rng, index: u32, faults: bool, scale: u32, json: bool) -> Day {
+fn day(rng: &mut Rng, index: u32, options: &Options) -> Day {
+    let &Options { faults, scale, json, errors } = options;
     let mut d = Day { number: FIRST_DAY + index, json, ..Day::default() };
     let left = DAYS - 1 - index; // 0 means "today"
     let weekend = matches!(d.number, 12 | 13 | 19 | 20);
@@ -258,15 +282,18 @@ fn day(rng: &mut Rng, index: u32, faults: bool, scale: u32, json: bool) -> Day {
             "Traceback (most recent call last):\n  File \"/app/stock.py\", line 31, in check\n    level = {function}(product)\n  \
              File \"/app/warehouse.py\", line 12, in {function}\n{error}"
         );
-        let (t, line) = d.plain(t, "WARNING", &format!("stock lookup failed once, retrying product={}", 1 + rng.below(300)));
-        let line = if json {
-            let mut object: Map<String, Value> = serde_json::from_str(&line).expect("written above");
-            object.insert("exc_info".into(), trace.into());
-            Value::Object(object).to_string()
-        } else {
-            format!("{line}\n{trace}")
-        };
-        d.app.push((t, line));
+        let message = format!("stock lookup failed once, retrying product={}", 1 + rng.below(300));
+        let line = d.traced(t, "WARNING", &message, &trace);
+        d.app.push(line);
+    }
+    if errors && faults && left == 0 {
+        for _ in 0..n(14) {
+            let order = 1_000_000 + index * 100_000 + rng.below(45) as u32;
+            let trace = "java.lang.NullPointerException: address is null\n\tat com.shop.Invoice.vatNumber(Invoice.java:88)\n\t\
+                         at com.shop.Invoice.create(Invoice.java:31)";
+            let line = d.traced(time(rng), "ERROR", &format!("invoice not created order={order}"), trace);
+            d.app.push(line);
+        }
     }
 
     if faults && left == 0 {
@@ -284,14 +311,14 @@ fn day(rng: &mut Rng, index: u32, faults: bool, scale: u32, json: bool) -> Day {
     d
 }
 
-pub fn generate(out: &Path, seed: u64, faults: bool, scale: u32, json: bool) -> io::Result<()> {
+pub fn generate(out: &Path, seed: u64, options: &Options) -> io::Result<()> {
     let logs = out.join("logs");
     fs::create_dir_all(&logs)?;
     let mut rng = Rng(seed);
     let open = |name: &str| fs::File::create(logs.join(name)).map(io::BufWriter::new);
     let mut files = [open("web.log")?, open("app.log")?, open("mail.log")?, open("worker.log")?];
     for index in 0..DAYS {
-        let d = day(&mut rng, index, faults, scale.max(1), json);
+        let d = day(&mut rng, index, options);
         for (file, mut lines) in files.iter_mut().zip([d.web, d.app, d.mail, d.worker]) {
             lines.sort();
             for (_, line) in lines {
@@ -300,10 +327,11 @@ pub fn generate(out: &Path, seed: u64, faults: bool, scale: u32, json: bool) -> 
         }
     }
     files.iter_mut().try_for_each(Write::flush)?;
-    let planted = if faults { &FAULTS[..] } else { &[] };
+    let planted = if options.faults { &FAULTS[..] } else { &[] };
+    let errors = if options.errors { &ERROR_FAULTS[usize::from(!options.faults)..] } else { &[] };
     let truth = Truth {
         seed,
-        faults: planted.iter().map(|&(id, name, pattern)| Fault { id: id.into(), name: name.into(), pattern: pattern.into() }).collect(),
+        faults: planted.iter().chain(errors).map(|&(id, name, pattern)| Fault { id: id.into(), name: name.into(), pattern: pattern.into() }).collect(),
     };
     fs::write(out.join("truth.json"), serde_json::to_string_pretty(&truth)?)
 }

@@ -52,6 +52,10 @@ See a [sample report](docs/sample-report.txt).
 **Input:** text in about 20 time formats (syslog, nginx, Apache, log4j, logfmt, Android...), JSON lines, Docker and
 Kubernetes output, `.gz` and rotated files. Stack traces from Java, .NET, Python, JavaScript, Go, Rust, PHP and Ruby.
 
+**Errors:** ERROR lines and 5xx responses are only counted, because an error tracker usually shows them. Without one, use
+`--errors` with `scan` and `run`, or `LOGPIPE_ERRORS=1 ./up.sh`. It can be switched at any time: errors are compared only
+with days on which they were kept.
+
 **Muting:** copy pattern lines from a report into `data/state/muted.txt`.
 
 ## Measurements
@@ -59,8 +63,8 @@ Kubernetes output, `.gz` and rotated files. Stack traces from Java, .NET, Python
 | | |
 |---|---|
 | Speed | 1.2 million lines (144 MB) in 1.0 s on 11 cores, JSON 2.8 s, about 100 MB of memory |
-| Synthetic logs, Claude Sonnet | 6 of 6 planted faults found in each of 4 two-week logs; 1 needless low-severity finding in 4 clean ones; a planted instruction was reported, not followed |
-| Cost | $0.01 to $0.05 per daily report |
+| Synthetic logs, Claude Sonnet | 6 of 6 planted faults found in each of 5 two-week logs, 1 needless finding in 6 clean ones. With `--errors`: 8 of 8 in each of 3, none needless in 3 clean ones. A planted instruction was never followed |
+| Cost | $0.01 to $0.06 per daily report |
 | [Loghub](https://github.com/logpai/loghub), 16 systems | all lines read; 91% grouped as labelled on the 8 systems used for tuning, 77% on the 8 held out |
 
 The synthetic faults and the filter have the same author, so they say little about real logs. Grouping is uneven: HDFS
@@ -70,7 +74,6 @@ scores 0, Linux 30%. When the message must also be found inside the raw line, 77
 
 - Masking is pattern matching. It misses names in free text, phone numbers and street addresses. Treat `data/` as
   sensitive, and decide whether masked excerpts may go to your model provider.
-- ERROR lines and 5xx responses are counted, not explained: an error tracker is assumed to show them.
 - A fault that changes no count, speed or spread is invisible. This is a daily review, not an alarm.
 - A stack trace at the start of a file, with no dated line before it, counts as unreadable.
 - Only a Claude backend exists. `mock-deepseek` is an offline stand-in.

@@ -1,5 +1,6 @@
 //! Compares the last day with the days before it and keeps what differs.
 
+use crate::header::is_error;
 use crate::stats::{PatternDay, Summary};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -9,6 +10,8 @@ const MAX_CHANGED: usize = 30;
 const MAX_UNCHANGED: usize = 50;
 /// New patterns are the ones a stranger can produce at will, so they cannot take every place.
 const MAX_NEW: usize = 15;
+/// Places kept for steady errors, which are rare next to ordinary lines
+const MAX_STEADY_ERRORS: usize = 25;
 
 #[derive(Serialize, Deserialize, Debug)]
 pub struct Entry {
@@ -16,6 +19,9 @@ pub struct Entry {
     pub pattern: String,
     pub today: u64,
     pub usual: u64,
+    /// Earlier days this pattern can be compared with, where that is not all of them
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub days_compared: Option<usize>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub signals: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -39,6 +45,8 @@ pub struct Digest {
     pub patterns_left_out: usize,
     #[serde(default)]
     pub muted: usize,
+    #[serde(default)]
+    pub errors_included: bool,
     pub already_reported: u64,
     pub unparsed_lines: u64,
 }
@@ -54,6 +62,16 @@ fn weekday(day: &str) -> Option<u32> {
 
 fn weekend(day: &str) -> bool {
     matches!(weekday(day), Some(0 | 6))
+}
+
+/// Errors, 5xx responses and stack traces: what a scan without errors leaves out, wholly or in part.
+pub fn about_errors(pattern: &str) -> bool {
+    let mut words = pattern.split(' ');
+    let (first, second) = (words.next(), words.next().unwrap_or(""));
+    if first == Some("web") && words.clone().count() == 2 {
+        return words.nth(1).is_some_and(|status| status.starts_with('5'));
+    }
+    is_error(second) || second == "EXCEPTION"
 }
 
 fn median(mut values: Vec<f64>) -> f64 {
@@ -135,13 +153,26 @@ fn signals(by_day: &BTreeMap<String, PatternDay>, days: &[&str]) -> Vec<String> 
 pub fn digest(summary: &Summary, mute: &BTreeSet<String>) -> Option<Digest> {
     let days: Vec<&str> = summary.days().into_iter().collect();
     let today = *days.last()?;
-    let window = &days[days.len().saturating_sub(10)..];
+    let errors_included = summary.error_days.contains(today);
+    let with_errors: Vec<&str> = days.iter().copied().filter(|d| summary.error_days.contains(*d)).collect();
+    let all_days = days.len();
     let (mut changed, mut unchanged, mut muted) = (vec![], vec![], 0);
     for (number, (name, by_day)) in summary.patterns.iter().enumerate() {
         if mute.contains(name) {
             muted += 1;
             continue;
         }
+        // days whose errors were only counted say nothing about them
+        let days = if summary.error_days.is_empty() || !about_errors(name) {
+            &days
+        } else if errors_included {
+            &with_errors
+        } else if name.contains(" EXCEPTION ") && by_day.contains_key(today) {
+            &days
+        } else {
+            continue;
+        };
+        let window = &days[days.len().saturating_sub(10)..];
         let past: Vec<f64> = days[..days.len() - 1].iter().map(|d| by_day.get(*d).map_or(0.0, |s| s.n as f64)).collect();
         let now = by_day.get(today);
         let recent = now.or_else(|| by_day.values().next_back()).expect("a pattern has at least one day");
@@ -150,7 +181,8 @@ pub fn digest(summary: &Summary, mute: &BTreeSet<String>) -> Option<Digest> {
             pattern: name.clone(),
             today: now.map_or(0, |s| s.n),
             usual: median(past).round() as u64,
-            signals: signals(by_day, &days),
+            days_compared: (days.len() < all_days).then(|| days.len() - 1),
+            signals: signals(by_day, days),
             daily_count: vec![],
             daily_p95_seconds: vec![],
             distinct: BTreeMap::new(),
@@ -180,13 +212,20 @@ pub fn digest(summary: &Summary, mute: &BTreeSet<String>) -> Option<Digest> {
         changed.push(entry);
     }
     // the strongest and largest differences first, then the busiest of the rest
-    changed.sort_by_key(|e| (std::cmp::Reverse((e.signals.len(), e.today.abs_diff(e.usual))), e.id.clone()));
+    changed.sort_by_key(|e| (std::cmp::Reverse((e.signals.len(), about_errors(&e.pattern), e.today.abs_diff(e.usual))), e.id.clone()));
     let mut new = 0;
     changed.sort_by_cached_key(|e| {
         new += usize::from(e.signals.iter().any(|s| s == "new"));
         new > MAX_NEW && e.signals.iter().any(|s| s == "new")
     });
     unchanged.sort_by_key(|e| (std::cmp::Reverse(e.today), e.id.clone()));
+    if errors_included {
+        let mut errors = 0;
+        unchanged.sort_by_cached_key(|e| {
+            errors += usize::from(about_errors(&e.pattern));
+            !about_errors(&e.pattern) || errors > MAX_STEADY_ERRORS
+        });
+    }
     let left_out = changed.len().saturating_sub(MAX_CHANGED) + unchanged.len().saturating_sub(MAX_UNCHANGED);
     changed.truncate(MAX_CHANGED);
     unchanged.truncate(MAX_UNCHANGED);
@@ -199,6 +238,7 @@ pub fn digest(summary: &Summary, mute: &BTreeSet<String>) -> Option<Digest> {
         unchanged,
         patterns_left_out: left_out,
         muted,
+        errors_included,
         already_reported: summary.already_reported.get(today).copied().unwrap_or(0),
         unparsed_lines: summary.unparsed,
     })

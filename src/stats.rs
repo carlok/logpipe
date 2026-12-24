@@ -211,6 +211,9 @@ pub struct Summary {
     pub keys: BTreeSet<String>,
     pub patterns: BTreeMap<String, BTreeMap<String, PatternDay>>,
     pub already_reported: BTreeMap<String, u64>,
+    /// Days whose errors are among the patterns instead of only counted
+    #[serde(default)]
+    pub error_days: BTreeSet<String>,
     pub unparsed: u64,
 }
 
@@ -234,6 +237,7 @@ impl Summary {
     pub fn merge(&mut self, other: Summary) {
         self.keys.extend(other.keys);
         self.unparsed += other.unparsed;
+        self.error_days.extend(other.error_days);
         for (day, count) in other.already_reported {
             *self.already_reported.entry(day).or_default() += count;
         }
@@ -286,6 +290,7 @@ impl Summary {
         self.patterns.values_mut().for_each(|days| days.retain(|day, _| keep(day)));
         self.patterns.retain(|_, days| !days.is_empty());
         self.already_reported.retain(|day, _| keep(day));
+        self.error_days.retain(|day| keep(day));
     }
 
     pub fn days(&self) -> BTreeSet<&str> {

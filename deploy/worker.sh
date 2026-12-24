@@ -15,8 +15,10 @@ run_once() {
     last=$(date -u -d "$(basename "$last" .json)" +%s)
     recent="--modified-within $((($(date -u -d "$today" +%s) - last) / 86400 + 2))"
   fi
+  errors=
+  case ${LOGPIPE_ERRORS:-0} in 1 | true | yes) errors=--errors ;; esac
   # shellcheck disable=SC2086
-  logpipe scan /logs $recent --by-day /state/history --before "$today" --key-file /state/key || return 1
+  logpipe scan /logs $recent $errors --by-day /state/history --before "$today" --key-file /state/key || return 1
 
   yesterday=$(date -u -d "$today - 1 day" +%F)
   if [ ! -e "/state/history/$yesterday.json" ]; then

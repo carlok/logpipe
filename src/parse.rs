@@ -23,7 +23,7 @@ pub struct Event {
 #[derive(Debug, PartialEq)]
 pub enum Parsed {
     Event(Event),
-    /// An error or a 5xx response: the error tracker already shows it.
+    /// An error or a 5xx response, unless they were asked for: the error tracker already shows it.
     Known(String),
     Unreadable,
 }
@@ -34,10 +34,12 @@ pub struct Origin {
     pub source: String,
     /// When the file was last written: tells the year where the log leaves it out.
     pub today: String,
+    /// Treat errors like any other line instead of only counting them
+    pub errors: bool,
 }
 
 pub fn parse(origin: &Origin, line: &str) -> Parsed {
-    web(line, &origin.today).or_else(|| plain(origin, line)).unwrap_or(Parsed::Unreadable)
+    web(origin, line).or_else(|| plain(origin, line)).unwrap_or(Parsed::Unreadable)
 }
 
 /// The pattern of what a line says and who says it
@@ -49,7 +51,7 @@ pub(crate) fn body(found: &header::Header) -> (String, Vec<(String, String)>) {
 fn plain(origin: &Origin, line: &str) -> Option<Parsed> {
     let found = header::split(line, &origin.today)?;
     let level = found.level.unwrap_or("INFO");
-    if is_error(level) {
+    if is_error(level) && !origin.errors {
         return Some(Parsed::Known(found.stamp.day));
     }
     let (shape, fields) = body(&found);
@@ -59,7 +61,7 @@ fn plain(origin: &Origin, line: &str) -> Option<Parsed> {
 }
 
 /// Access log in "common" or "combined" format, as nginx and Apache write it; `rt=<seconds>` at the end is used
-fn web(line: &str, today: &str) -> Option<Parsed> {
+fn web(origin: &Origin, line: &str) -> Option<Parsed> {
     let (ip, rest) = line.split_once(' ')?;
     let (_, rest) = rest.split_once('[')?;
     let (time, rest) = rest.split_once("] \"")?;
@@ -70,8 +72,8 @@ fn web(line: &str, today: &str) -> Option<Parsed> {
     if status.len() != 3 || !status.bytes().all(|b| b.is_ascii_digit()) || method.len() > 10 {
         return None;
     }
-    let (stamp, _) = stamp(time, today)?;
-    if status.starts_with('5') {
+    let (stamp, _) = stamp(time, &origin.today)?;
+    if status.starts_with('5') && !origin.errors {
         return Some(Parsed::Known(stamp.day));
     }
     let seconds = line.rsplit_once(" rt=").and_then(|(_, s)| s.trim().parse::<f64>().ok());
@@ -224,7 +226,7 @@ mod tests {
     use super::*;
 
     fn origin(source: &str) -> Origin {
-        Origin { source: source.into(), today: "2026-12-24".into() }
+        Origin { source: source.into(), today: "2026-12-24".into(), errors: false }
     }
 
     fn event(source: &str, line: &str) -> Event {

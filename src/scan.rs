@@ -261,7 +261,7 @@ mod tests {
     use super::*;
 
     fn origin() -> Origin {
-        Origin { source: "app".into(), today: "2026-12-24".into() }
+        Origin { source: "app".into(), today: "2026-12-24".into(), errors: false }
     }
 
     fn input(text: &str) -> Input {

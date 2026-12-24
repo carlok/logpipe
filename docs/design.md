@@ -17,7 +17,8 @@ What the project aims at. Steps 1, 2 and 4 exist, and part of 5 (muting); step 3
 5. **Memory.** A rejected finding is not raised again unless it grows. After a fix, later runs check that the pattern
    is gone.
 
-It assumes the ordinary layer is in place: uptime checks, an error tracker, a few alerts.
+It assumes the ordinary layer is in place: uptime checks, an error tracker, a few alerts. Without an error tracker,
+`--errors` adds error lines and 5xx responses to what the model sees.
 
 ## Safety
 
@@ -37,7 +38,7 @@ It assumes the ordinary layer is in place: uptime checks, an error tracker, a fe
 - **Statistics have a fixed size** (HyperLogLog, space saving, logarithmic buckets): approximate, but independent of
   volume.
 - **A stack trace is separate from the line above it.** An undated crash may follow an unrelated line. Traces below an
-  ERROR line belong to that error and are only counted.
+  ERROR line belong to that error and are only counted, unless errors are included.
 - **The change filter decides what the model may see.** This is the main weakness: a fault that changes no number is
   invisible.
 

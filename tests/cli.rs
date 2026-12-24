@@ -720,3 +720,118 @@ fn the_name_of_a_thread_is_not_part_of_the_message() {
         ("app INFO com.shop.Pay: started", 3),
     ]));
 }
+
+/// Scans `text` as app.log with `--errors` or without, one summary file per day, into `history`.
+fn scan_days(dir: &Path, text: &str, errors: bool) {
+    let log = dir.join("app.log");
+    fs::write(&log, text).unwrap();
+    let (key, history) = (dir.join("key"), dir.join("history"));
+    let mut args = vec!["scan", s(&log), "--key-file", s(&key), "--by-day", s(&history)];
+    args.extend(errors.then_some("--errors"));
+    ok(&args);
+}
+
+fn diff_days(dir: &Path) -> Value {
+    let mut days: Vec<PathBuf> = fs::read_dir(dir.join("history")).unwrap().map(|f| f.unwrap().path()).collect();
+    days.sort();
+    let args: Vec<&str> = std::iter::once("diff").chain(days.iter().map(|p| s(p))).collect();
+    serde_json::from_slice(&ok(&args)).unwrap()
+}
+
+/// A few ordinary lines and two errors a day.
+fn week(days: std::ops::RangeInclusive<u32>) -> String {
+    days.map(|d| {
+        let t = format!("2026-12-{d:02}T10:00:00Z");
+        format!("{t} INFO ready\n").repeat(20) + &format!("{t} ERROR cannot save invoice\n").repeat(2)
+    })
+    .collect()
+}
+
+#[test]
+fn errors_are_patterns_when_asked_for_and_masked_like_the_rest() {
+    let dir = tmp("errors");
+    let log = dir.join("app.log");
+    let web = "203.0.113.7 - - [01/Dec/2026:10:00:00 +0000] \"POST /checkout HTTP/1.1\" 502 5 \"-\" \"x\" rt=0.300\n";
+    let object = json!({"time": "2026-12-01T10:00:00Z", "level": "error", "msg": "charge refused", "password": "hunter2-json",
+                        "email": "anna@mail.example"});
+    fs::write(&log, format!("2026-12-01T10:00:00Z ERROR no mail to anna@mail.example password=hunter2-text\n{JAVA}{web}{object}\n")).unwrap();
+    let summary: Value = serde_json::from_slice(&ok(&["scan", s(&log), "--errors"])).unwrap();
+    let names: Vec<&String> = summary["patterns"].as_object().unwrap().keys().collect();
+    assert_eq!(names.len(), 4, "{names:?}");
+    for part in ["app ERROR no mail to", PAY, "app ERROR charge refused", "web POST /checkout 502"] {
+        assert!(names.iter().any(|n| n.starts_with(part)), "{part}: {names:?}");
+    }
+    assert_eq!(summary["already_reported"], json!({}));
+    for raw in ["anna@", "hunter2", "203.0.113.7"] {
+        assert!(!summary.to_string().contains(raw), "{raw}");
+    }
+}
+
+#[test]
+fn switching_errors_on_does_not_make_old_errors_look_new() {
+    let dir = tmp("errors-on");
+    scan_days(&dir, &week(1..=7), false);
+    scan_days(&dir, &week(8..=8), true);
+    let d = diff_days(&dir);
+    let error = flagged_or_not(&d, "ERROR cannot save invoice");
+    assert_eq!((&error["signals"], &error["days_compared"]), (&Value::Null, &json!(0)));
+    assert_eq!((&d["errors_included"], &d["already_reported"]), (&json!(true), &json!(0)));
+    assert_eq!(flagged_or_not(&d, "INFO ready")["days_compared"], Value::Null, "the rest has its whole history");
+}
+
+#[test]
+fn switching_errors_off_does_not_look_like_a_recovery() {
+    let dir = tmp("errors-off");
+    let many = week(1..=7) + &week(1..=7).replace("cannot save", "cannot send").repeat(10);
+    scan_days(&dir, &many, true);
+    scan_days(&dir, &week(8..=8), false);
+    let d = diff_days(&dir);
+    assert!(!d.to_string().contains(" ERROR "), "{d:#}");
+    assert_eq!((&d["errors_included"], &d["already_reported"]), (&json!(false), &json!(2)));
+}
+
+#[test]
+fn a_rare_error_is_not_crowded_out_by_busy_patterns() {
+    let dir = tmp("errors-rare");
+    let words: Vec<String> = (0..80u8).map(|i| format!("{}{}", (b'a' + i / 26) as char, (b'a' + i % 26) as char)).collect();
+    let busy = |t: &str| words.iter().map(|w| format!("{t} INFO {w} {w}{w} done {w}\n").repeat(5)).collect::<String>();
+    let text: String = (1..=5).map(|d| busy(&format!("2026-12-{d:02}T10:00:00Z"))).collect();
+    scan_days(&dir, &(text + &week(1..=5)), true);
+    let d = diff_days(&dir);
+    assert!(d["patterns_left_out"].as_u64().unwrap() > 0, "the test needs more patterns than fit");
+    flagged_or_not(&d, "ERROR cannot save invoice");
+}
+
+/// The one pattern that contains `needle`, changed or not.
+fn flagged_or_not(digest: &Value, needle: &str) -> Value {
+    let all = [patterns(digest, "changed"), patterns(digest, "unchanged")].concat();
+    let mut found = all.into_iter().filter(|p| p["pattern"].as_str().unwrap().contains(needle));
+    found.next().unwrap_or_else(|| panic!("no {needle} in {digest:#}"))
+}
+
+#[test]
+fn the_report_says_that_errors_were_left_out() {
+    let dir = tmp("errors-note");
+    scan_days(&dir, &week(1..=5), false);
+    let digest = dir.join("d.json");
+    fs::write(&digest, diff_days(&dir).to_string()).unwrap();
+    let report = String::from_utf8(ok(&["analyze", s(&digest), "--backend", "mock-deepseek"])).unwrap();
+    assert!(report.contains("2 error lines or 5xx responses were counted, not explained"), "{report}");
+}
+
+#[test]
+fn synthetic_errors_are_planted_only_on_request() {
+    let (plain, with, clean) = (tmp("synth-plain"), tmp("synth-errors"), tmp("synth-errors-clean"));
+    ok(&["synth", s(&plain), "--seed", "2"]);
+    ok(&["synth", s(&with), "--seed", "2", "--errors"]);
+    ok(&["synth", s(&clean), "--seed", "2", "--errors", "--clean"]);
+    let ids = |dir: &Path| -> Vec<String> {
+        let truth: Value = serde_json::from_slice(&fs::read(dir.join("truth.json")).unwrap()).unwrap();
+        truth["faults"].as_array().unwrap().iter().map(|f| f["id"].as_str().unwrap().to_string()).collect()
+    };
+    assert_eq!((ids(&plain).len(), ids(&with).len()), (6, 8));
+    assert_eq!(ids(&clean), ["F8"], "one error is there every day, clean week or not");
+    let d = digest(&with, &["--errors"]);
+    assert!(has_signal(&flagged(&d, "ERROR invoice not created"), "up"));
+    assert!(has_signal(&flagged(&d, "EXCEPTION java.lang.NullPointerException at com.shop.Invoice.vatNumber"), "up"));
+}

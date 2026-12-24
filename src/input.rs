@@ -78,9 +78,9 @@ fn day_of(time: SystemTime) -> String {
 }
 
 /// `-` is standard input, filed under `stdin_source`; a file is filed under its name up to the first dot or dash.
-pub fn open(path: &Path, stdin_source: &str) -> Result<Input, String> {
+pub fn open(path: &Path, stdin_source: &str, errors: bool) -> Result<Input, String> {
     if path == Path::new("-") {
-        return Ok(Input { origin: Origin { source: stdin_source.to_string(), today: day_of(SystemTime::now()) }, reader: Box::new(BufReader::new(io::stdin())) });
+        return Ok(Input { origin: Origin { source: stdin_source.to_string(), today: day_of(SystemTime::now()), errors }, reader: Box::new(BufReader::new(io::stdin())) });
     }
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let source = name.split(['.', '-']).next().filter(|s| !s.is_empty()).unwrap_or("log").to_string();
@@ -88,7 +88,7 @@ pub fn open(path: &Path, stdin_source: &str) -> Result<Input, String> {
     let today = day_of(file.metadata().and_then(|m| m.modified()).unwrap_or_else(|_| SystemTime::now()));
     let file: Box<dyn Read> = if name.ends_with(".gz") { Box::new(MultiGzDecoder::new(file)) } else { Box::new(file) };
     let reader: Box<dyn BufRead> = Box::new(BufReader::with_capacity(BUFFER, Named { path: path.to_path_buf(), inner: file }));
-    Ok(Input { origin: Origin { source, today }, reader })
+    Ok(Input { origin: Origin { source, today, errors }, reader })
 }
 
 #[cfg(test)]

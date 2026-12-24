@@ -7,7 +7,7 @@ cd "$(dirname "$0")/.."
 
 # no login in the test's secrets folder, so nothing here can spend money
 export LOGPIPE_DATA=./data/test LOGPIPE_LOGS=./data/test/demo/logs LOGPIPE_SECRETS=./data/test/secrets
-export LOGPIPE_BACKEND=mock-deepseek LOGPIPE_AT=0 LOGPIPE_POLL=1
+export LOGPIPE_BACKEND=mock-deepseek LOGPIPE_AT=0 LOGPIPE_POLL=1 LOGPIPE_ERRORS=1
 compose() { podman compose -p logpipe-test "$@" 2>&1 | grep -v 'external compose provider' || true; }
 in_service() { podman compose -p logpipe-test exec -T "$@" 2>/dev/null; }
 fail() { echo "FAIL: $*" >&2; compose logs --tail 20 >&2; exit 1; }
@@ -47,6 +47,7 @@ done
 ok "report written: logs -> worker -> digest -> analyst -> report"
 grep -q '^Log report for 2026-12-23' "$report" || fail "unexpected report"
 grep -q 'status=bounced' data/test/outbox/2026-12-23.digest.json || fail "the gzipped log was not read"
+grep -q 'POST /checkout 500' data/test/outbox/2026-12-23.digest.json || fail "LOGPIPE_ERRORS=1 had no effect"
 [ "$(ls data/test/state/history | wc -l)" -eq 14 ] || fail "expected 14 days of history"
 ! grep -rqE '203\.0\.113\.[0-9]+' data/test/outbox data/test/reports || fail "an address reached the digest"
 ok "14 days of history, gzipped log read, no raw address past the worker"

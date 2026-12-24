@@ -50,6 +50,9 @@ struct ScanOptions {
     /// In directories, read only files written during the last DAYS days
     #[arg(long, value_name = "DAYS")]
     modified_within: Option<u64>,
+    /// Explain errors and 5xx responses too, instead of only counting them: for services without an error tracker
+    #[arg(long)]
+    errors: bool,
 }
 
 #[derive(Args)]
@@ -114,6 +117,9 @@ enum Command {
         /// Write JSON lines instead of text
         #[arg(long)]
         json: bool,
+        /// Also plant faults that only "scan --errors" can show
+        #[arg(long)]
+        errors: bool,
     },
     /// Score reading and grouping on Loghub's labelled samples (see bench/run.sh)
     Bench {
@@ -195,10 +201,13 @@ fn scan_files(files: &[PathBuf], options: &ScanOptions) -> Result<Summary> {
     let masker = masker(options.key_file.as_deref())?;
     let inputs = input::files(files, options.modified_within)?
         .iter()
-        .map(|path| input::open(path, &options.source))
+        .map(|path| input::open(path, &options.source, options.errors))
         .collect::<Result<Vec<_>>>()?;
     let threads = options.threads.unwrap_or_else(|| std::thread::available_parallelism().map_or(1, usize::from));
     let mut summary = scan::scan(inputs, &masker, threads).map_err(|e| e.to_string())?;
+    if options.errors {
+        summary.error_days = summary.days().into_iter().map(String::from).collect();
+    }
     if let Some(cutoff) = cutoff(options.before.as_deref()) {
         summary.retain_days(|day| day < cutoff.as_str());
     }
@@ -288,8 +297,8 @@ fn execute(command: Command) -> Result<String> {
             write_private(&out.join("report.txt"), &text)?;
             Ok(text)
         }
-        Command::Synth { out, seed, clean, scale, json } => {
-            named(&out, synth::generate(&out, seed, !clean, scale, json)).map(|()| String::new())
+        Command::Synth { out, seed, clean, scale, json, errors } => {
+            named(&out, synth::generate(&out, seed, &synth::Options { faults: !clean, scale: scale.max(1), json, errors })).map(|()| String::new())
         }
         Command::Bench { dir, explain } => bench::run(&dir, explain.as_deref()),
         Command::Score { truth, report, digest } => {

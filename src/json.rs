@@ -212,7 +212,7 @@ fn stack(object: &Map<String, Value>, message: &str, masker: &Masker) -> Option<
 }
 
 fn event(origin: &Origin, object: &Map<String, Value>, day: String, time: String, level: &str, masker: &Masker) -> (Parsed, String) {
-    if is_error(level) {
+    if is_error(level) && !origin.errors {
         return (Parsed::Known(day), String::new());
     }
     let message = get(object, MESSAGE).and_then(Value::as_str).unwrap_or_default();
@@ -237,7 +237,7 @@ fn event(origin: &Origin, object: &Map<String, Value>, day: String, time: String
 
     let (pattern, fields) = match request(object) {
         Some(r) => {
-            if r.status >= 500 {
+            if r.status >= 500 && !origin.errors {
                 return (Parsed::Known(day), String::new());
             }
             let status = r.status.to_string();
@@ -316,7 +316,7 @@ mod tests {
     use serde_json::json;
 
     fn origin() -> Origin {
-        Origin { source: "app".into(), today: "2026-12-24".into() }
+        Origin { source: "app".into(), today: "2026-12-24".into(), errors: false }
     }
 
     fn run(value: Value) -> (Parsed, String) {
