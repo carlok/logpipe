@@ -20,6 +20,11 @@ const LEVEL: &[&str] = &["level", "severity", "lvl", "loglevel", "levelname"];
 const MESSAGE: &[&str] = &["msg", "message", "log"];
 /// Fields that say what kind of thing happened; their words belong to the pattern.
 const KIND: &[&str] = &["action", "component", "event", "job", "operation", "status", "template", "type"];
+/// The path of a request: first what was asked for, then names that may only mean the handler.
+const PATH: &[&str] = &[
+    "url", "path", "uri", "requesturl", "requesturi", "requestpath", "urlpath", "uripath", "httptarget", "httproute", "route",
+    "endpoint",
+];
 const STACK: &[&str] = &["stack", "stacktrace", "exception", "excinfo", "exctext", "throwable", "backtrace"];
 const IP: &[&str] = &["ip", "remoteaddr", "remoteip", "clientip", "sourceip", "remoteaddress", "clientaddress"];
 const SECRET_PARTS: &[&str] = &[
@@ -169,9 +174,9 @@ fn request(object: &Map<String, Value>) -> Option<Request> {
     let inner = object.iter().filter(|(k, _)| PARTS.contains(&plain_name(k).as_str())).filter_map(|(_, v)| v.as_object());
     let places: Vec<&Map<String, Value>> = std::iter::once(object).chain(inner).collect();
     let find = |names: &[&str]| places.iter().find_map(|place| get(place, names));
-    let status = text_of(find(&["status", "statuscode"])?)?.parse().ok().filter(|s| (100..600).contains(s))?;
-    let method = find(&["method", "requestmethod", "httpmethod", "verb"])?.as_str()?;
-    let url = find(&["url", "path", "uri", "requesturl", "requesturi"])?.as_str()?;
+    let status = text_of(find(&["status", "statuscode", "httpstatus", "httpstatuscode", "httpresponsestatuscode"])?)?.parse().ok().filter(|s| (100..600).contains(s))?;
+    let method = find(&["method", "requestmethod", "httpmethod", "httprequestmethod", "verb"])?.as_str()?;
+    let url = find(PATH)?.as_str()?;
     let valid = !method.is_empty() && method.len() <= 10 && method.bytes().all(|b| b.is_ascii_alphabetic());
     valid.then(|| Request { method: method.to_ascii_uppercase(), url: url.to_string(), status })
 }
@@ -444,6 +449,28 @@ mod tests {
             let level = if kind == "Fault" { "FATAL" } else { "ERROR" };
             assert_eq!(e.pattern, format!("exampled {level} cache is full"));
         }
+    }
+
+    #[test]
+    fn a_request_is_recognised_by_any_usual_field_name() {
+        for name in ["url", "path", "uri", "route", "endpoint", "request_path", "uriPath", "url.path", "http.route"] {
+            let e = event_of(json!({"time": 1798797600, "msg": "request", "method": "GET", name: "/orders/42", "status": 200}));
+            assert_eq!(e.pattern, "web GET /orders/{id} 200", "{name}");
+        }
+        let otel = json!({"time": 1798797600, "http.request.method": "GET", "url.path": "/a", "http.response.status_code": 201});
+        assert_eq!(event_of(otel).pattern, "web GET /a 201");
+        // the address that was asked for says more than the name of a handler
+        let both = json!({"time": 1798797600, "method": "GET", "route": "orders.show", "path": "/orders/7", "status": 200});
+        assert_eq!(event_of(both).pattern, "web GET /orders/{id} 200");
+    }
+
+    #[test]
+    fn uuids_stay_values_after_masking() {
+        let id = "550e8400-e29b-41d4-a716-446655440000";
+        let e = event_of(json!({"time": 1798797600, "method": "GET", "path": format!("/files/{id}/part"), "status": 200}));
+        assert_eq!(e.pattern, "web GET /files/{id}/part 200");
+        let (_, sample) = run(json!({"time": 1798797600, "msg": format!("opened {id}"), "upload": id, "list": [id]}));
+        assert!(!sample.contains(id) && sample.matches("uuid:").count() == 3, "{sample}");
     }
 
     #[test]

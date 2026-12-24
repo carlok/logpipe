@@ -12,6 +12,8 @@ const MAX_UNCHANGED: usize = 50;
 const MAX_NEW: usize = 15;
 /// Places kept for steady errors, which are rare next to ordinary lines
 const MAX_STEADY_ERRORS: usize = 25;
+/// A smaller difference is noise, whatever its share: 1 ms more is 100% more of 1 ms.
+const MIN_SLOWER_SECONDS: f64 = 0.010;
 
 #[derive(Serialize, Deserialize, Debug)]
 pub struct Entry {
@@ -119,9 +121,13 @@ fn signals(by_day: &BTreeMap<String, PatternDay>, days: &[&str]) -> Vec<String> 
     }
     let past_p95: Vec<f64> = present.iter().filter_map(|s| s.p95()).collect();
     if let Some(p95) = now.p95()
-        && n >= 10.0 && !past_p95.is_empty() && p95 > median(past_p95) * 1.25 {
+        && n >= 10.0 && !past_p95.is_empty()
+    {
+        let usual = median(past_p95);
+        if p95 > usual * 1.25 && p95 - usual > MIN_SLOWER_SECONDS {
             out.push("slower");
         }
+    }
     let sources = |s: &PatternDay| s.fields.get("ip").map_or(0.0, |f| f.distinct.count() as f64);
     if !present.is_empty() && sources(now) >= 10.0 && sources(now) > median(present.iter().map(|s| sources(s)).collect()) * 1.5
     {
@@ -268,6 +274,26 @@ mod tests {
         assert_eq!(signals(&days(&[(18, 30)]), &DAYS), ["new", "up"]);
         assert_eq!(signals(&days(&[(14, 40), (15, 41), (16, 39), (17, 40)]), &DAYS), ["down"]);
         assert!(signals(&steady, &DAYS[..1]).is_empty(), "one day cannot be compared");
+    }
+
+    #[test]
+    fn slower_needs_a_difference_that_someone_could_notice() {
+        let took = |usual: f64, last: f64| {
+            let mut by_day = BTreeMap::new();
+            for day in DAYS {
+                let mut stats = PatternDay::default();
+                let seconds = if day == DAYS[4] { last } else { usual };
+                (0..40).for_each(|_| stats.add(&crate::parse::Event { seconds: Some(seconds), ..Default::default() }, ""));
+                by_day.insert(day.to_string(), stats);
+            }
+            signals(&by_day, &DAYS)
+        };
+        for (usual, last) in [(0.001, 0.002), (0.002, 0.009), (0.020, 0.026), (1.0, 1.1)] {
+            assert!(took(usual, last).is_empty(), "{usual} -> {last}");
+        }
+        for (usual, last) in [(0.001, 0.015), (0.020, 0.040), (1.0, 1.5)] {
+            assert_eq!(took(usual, last), ["slower"], "{usual} -> {last}");
+        }
     }
 
     #[test]

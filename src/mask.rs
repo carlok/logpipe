@@ -29,6 +29,7 @@ re!(EMAIL, r"[A-Za-z0-9_.%+-]+@([A-Za-z0-9.-]+\.[A-Za-z]{2,})");
 re!(CARD, r"(order=|item=)?\b(?:[2-6][0-9]{12,18}|[2-6][0-9]{3}([ -])[0-9]{4}[ -][0-9]{4}[ -][0-9]{1,7}|3[0-9]{3}[ -][0-9]{6}[ -][0-9]{5})\b");
 re!(IPV4, r"(Chrome/|Firefox/|Edg/|[0-9.])?\b(?:[0-9]{1,3}\.){3}[0-9]{1,3}\b");
 // a folder in /home needs something after it: `/home/index.html` is more likely a web page
+re!(UUID, r"(?i)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}");
 re!(HOME, r#"(/Users/|\\Users\\|/home/)([^/\\\s"':,;)]+)(/?)"#);
 re!(LONG_HEX, r"\b[A-Fa-f0-9]{24,}\b");
 
@@ -208,6 +209,10 @@ impl Masker {
         if line.contains('@') {
             replace(&mut text, &EMAIL, |c| format!("<user>@{}", &c[1]));
         }
+        // in many applications it is the name of a person's file, order or session
+        if has_run(bytes, 32, |b| b.is_ascii_hexdigit() || b == b'-', |b| b != b'-') {
+            replace(&mut text, &UUID, |c| self.pseudonym("uuid", &c[0].to_ascii_lowercase()));
+        }
         if has_run(bytes, 13, |b| b.is_ascii_digit() || b == b' ' || b == b'-', |b| b.is_ascii_digit()) {
             replace(&mut text, &CARD, |c| {
                 if c.get(1).is_none() && luhn(&c[0]) { "<card>".into() } else { c[0].to_string() }
@@ -274,6 +279,20 @@ mod tests {
         assert_eq!(Masker::new(b"test").with_names([]).unwrap().line("anna"), "anna");
         for bad in ["a", "-", "7"] {
             assert!(Masker::new(b"test").with_names([bad]).is_err(), "{bad} would match nearly everything");
+        }
+    }
+
+    #[test]
+    fn uuids_become_pseudonyms() {
+        let id = "550e8400-e29b-41d4-a716-446655440000";
+        let hidden = mask(id);
+        assert!(hidden.starts_with("uuid:") && hidden.len() == 13, "{hidden}");
+        assert_eq!(mask(&id.to_uppercase()), hidden);
+        assert_eq!(mask(&format!("file={id}.pdf upload_{id}, {{{id}}}")), format!("file={hidden}.pdf upload_{hidden}, {{{hidden}}}"));
+        // digits only, which could pass for card numbers
+        assert!(mask("x 41111111-1111-1111-1111-111111111111").starts_with("x uuid:"));
+        for line in ["2026-12-01-10-00", "a-b-c-d-e", "550e8400-e29b-41d4-a716"] {
+            assert_eq!(mask(line), line);
         }
     }
 

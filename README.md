@@ -88,7 +88,7 @@ scores 0, Linux 30%. When the message must also be found inside the raw line, 77
 
 ## Limits
 
-- Masking is pattern matching. It hides the owner of a home folder, but misses names in free text unless you list them, phone numbers and street addresses. Treat `data/` as
+- Masking is pattern matching. It hides UUIDs and the owner of a home folder, but misses names in free text unless you list them, phone numbers and street addresses. Treat `data/` as
   sensitive, and decide whether masked excerpts may go to your model provider.
 - A fault that changes no count, speed or spread is invisible. This is a daily review, not an alarm.
 - A stack trace at the start of a file, with no dated line before it, counts as unreadable.

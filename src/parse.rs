@@ -96,7 +96,7 @@ pub(crate) fn route(url: &str, status: &str) -> String {
         .split('/')
         .map(|s| {
             let digits = s.bytes().filter(u8::is_ascii_digit).count();
-            if digits > 0 && (digits == s.len() || s.len() > 16) { "{id}" } else { s }
+            if s.starts_with("uuid:") || digits > 0 && (digits == s.len() || s.len() > 16) { "{id}" } else { s }
         })
         .collect();
     segments.join("/").chars().take(80).collect()
@@ -136,6 +136,7 @@ pub(crate) fn variable(value: &str) -> bool {
     value.starts_with(['"', '<', '\''])
         || value.starts_with("u:")
         || value.starts_with("ip:")
+        || value.starts_with("uuid:")
         || value.bytes().any(|b| b.is_ascii_digit())
         || value.trim_start_matches(['(', '[', '"', '.', '~']).starts_with('/') && core.len() > 1 // a path
         || value.matches('/').count() > 2
@@ -172,7 +173,7 @@ fn key_value(word: &str) -> Option<(&str, char, &str)> {
     if word.as_bytes()[at] == b'=' {
         return Some((key, '=', value));
     }
-    let label = key.len() > 1 && key != "ip" && key.bytes().all(|b| b.is_ascii_alphabetic());
+    let label = key.len() > 1 && !["ip", "uuid"].contains(&key) && key.bytes().all(|b| b.is_ascii_alphabetic());
     (label && variable(value) && !value.starts_with("//")).then_some((key, ':', value))
 }
 
@@ -224,6 +225,14 @@ pub(crate) fn shape(message: &str) -> (String, Vec<(String, String)>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_masked_uuid_is_a_value() {
+        for (message, expected) in [("opened uuid:abcdefab now", "opened <*> now"), ("file=uuid:abcdefab", "file=<*>"),
+                                    ("GET \"GET /f/uuid:abcdefab HTTP/1.1\"", "GET GET /f/{id}")] {
+            assert_eq!(shape(message).0, expected);
+        }
+    }
 
     fn origin(source: &str) -> Origin {
         Origin { source: source.into(), today: "2026-12-24".into(), errors: false }
