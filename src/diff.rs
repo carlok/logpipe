@@ -169,6 +169,17 @@ fn signals(by_day: &BTreeMap<String, PatternDay>, days: &[&str]) -> Vec<String> 
     out.into_iter().map(String::from).collect()
 }
 
+/// For a list with the most important entries first: true once a source has had a third of the places. Such entries go
+/// to the end, so a chatty source fills only what the others leave.
+fn enough_of(places: usize) -> impl FnMut(&Entry) -> bool {
+    let mut seen: BTreeMap<String, usize> = BTreeMap::new();
+    move |entry| {
+        let count = seen.entry(entry.pattern.split(' ').next().unwrap_or_default().to_string()).or_default();
+        *count += 1;
+        *count > places / 3
+    }
+}
+
 /// `None` when there is nothing to compare.
 pub fn digest(summary: &Summary, mute: &BTreeSet<String>) -> Option<Digest> {
     let days: Vec<&str> = summary.days().into_iter().collect();
@@ -237,6 +248,8 @@ pub fn digest(summary: &Summary, mute: &BTreeSet<String>) -> Option<Digest> {
     }
     // the strongest and largest differences first, then the busiest of the rest
     changed.sort_by_key(|e| (std::cmp::Reverse((e.signals.len(), about_errors(&e.pattern), e.today.abs_diff(e.usual))), e.id.clone()));
+    let mut enough = enough_of(MAX_CHANGED);
+    changed.sort_by_cached_key(|e| enough(e));
     let mut new = 0;
     changed.sort_by_cached_key(|e| {
         new += usize::from(e.signals.iter().any(|s| s == "new"));
@@ -250,6 +263,8 @@ pub fn digest(summary: &Summary, mute: &BTreeSet<String>) -> Option<Digest> {
             !about_errors(&e.pattern) || errors > MAX_STEADY_ERRORS
         });
     }
+    let mut enough = enough_of(MAX_UNCHANGED);
+    unchanged.sort_by_cached_key(|e| enough(e));
     let known = &days[..all_days.saturating_sub(NEW_DAYS)];
     let new_sources = (summary.sources.iter())
         .filter_map(|(source, seen)| Some((source, seen.first()?)))
@@ -336,6 +351,27 @@ mod tests {
     fn a_first_weekend_is_not_called_a_collapse() {
         let week = ["2026-12-14", "2026-12-15", "2026-12-16", "2026-12-17", "2026-12-18", "2026-12-19"];
         assert!(signals(&days(&[(14, 40), (15, 41), (16, 39), (17, 40), (18, 40), (19, 8)]), &week).is_empty());
+    }
+
+    #[test]
+    fn a_chatty_source_leaves_room_for_the_others() {
+        let mut summary = Summary::default();
+        for i in 0..200 {
+            summary.patterns.insert(format!("chatty INFO steady {i}"), days(&[(14, 900), (15, 900), (16, 900), (17, 900), (18, 900)]));
+            summary.patterns.insert(format!("chatty INFO rising {i}"), days(&[(14, 100), (15, 100), (16, 100), (17, 100), (18, 9000)]));
+        }
+        let alone = digest(&summary, &BTreeSet::new()).unwrap();
+        assert_eq!((alone.changed.len(), alone.unchanged.len()), (MAX_CHANGED, MAX_UNCHANGED), "no place stays empty");
+        for i in 0..12 {
+            summary.patterns.insert(format!("quiet INFO steady {i}"), days(&[(14, 20), (15, 20), (16, 20), (17, 20), (18, 20)]));
+            summary.patterns.insert(format!("quiet INFO rising {i}"), days(&[(14, 20), (15, 20), (16, 20), (17, 20), (18, 60)]));
+        }
+        let both = digest(&summary, &BTreeSet::new()).unwrap();
+        for (list, all) in [(&both.changed, MAX_CHANGED), (&both.unchanged, MAX_UNCHANGED)] {
+            assert_eq!(list.len(), all);
+            assert_eq!(list.iter().filter(|e| e.pattern.starts_with("quiet")).count(), 12.min(all / 3));
+        }
+        assert_eq!(both.changed.len() + both.unchanged.len() + both.patterns_left_out, 424);
     }
 
     #[test]

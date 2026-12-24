@@ -66,7 +66,7 @@ Kubernetes output, the macOS system log (`log show --style ndjson`), `.gz` and r
 **Sources:** each pattern starts with the name of its log file, without extension, dates, rotation and replica numbers, and
 Kubernetes pod suffixes: `my-api-2.log.1.gz` is `my-api`. Requests in JSON lines are grouped by path if they have a method,
 a status and a field such as `url`, `path`, `uri`, `route` or `endpoint`. A log that is new is reported once, not pattern
-by pattern.
+by pattern, and a chatty one cannot take more than a third of the places in the digest while others need them.
 
 **Errors:** ERROR lines and 5xx responses are only counted, because an error tracker usually shows them. Without one, use
 `--errors` with `scan` and `run`, or `LOGPIPE_ERRORS=1 ./up.sh`. It can be switched at any time: errors are compared only
