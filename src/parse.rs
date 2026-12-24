@@ -40,13 +40,19 @@ pub fn parse(origin: &Origin, line: &str) -> Parsed {
     web(line, &origin.today).or_else(|| plain(origin, line)).unwrap_or(Parsed::Unreadable)
 }
 
+/// The pattern of what a line says and who says it
+pub(crate) fn body(found: &header::Header) -> (String, Vec<(String, String)>) {
+    let (text, fields) = shape(found.message);
+    (found.speaker.map_or_else(|| text.clone(), |speaker| format!("{speaker}: {text}")), fields)
+}
+
 fn plain(origin: &Origin, line: &str) -> Option<Parsed> {
     let found = header::split(line, &origin.today)?;
     let level = found.level.unwrap_or("INFO");
     if is_error(level) {
         return Some(Parsed::Known(found.stamp.day));
     }
-    let (shape, fields) = shape(found.message);
+    let (shape, fields) = body(&found);
     let pattern = format!("{} {level} {shape}", origin.source);
     let bare = found.level.is_none().then(|| found.bare.to_string());
     Some(Parsed::Event(Event { day: found.stamp.day, time: found.stamp.time, pattern, fields, bare, ..Event::default() }))

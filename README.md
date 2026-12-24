@@ -64,7 +64,7 @@ Kubernetes output, `.gz` and rotated files. Stack traces from Java, .NET, Python
 | [Loghub](https://github.com/logpai/loghub), 16 systems | all lines read; 91% grouped as labelled on the 8 systems used for tuning, 77% on the 8 held out |
 
 The synthetic faults and the filter have the same author, so they say little about real logs. Grouping is uneven: HDFS
-scores 0, Linux 30%. When the message must also be found inside the raw line, 77% drops to 60%.
+scores 0, Linux 30%. When the message must also be found inside the raw line, 77% drops to 63%.
 
 ## Limits
 

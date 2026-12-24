@@ -26,6 +26,17 @@ fn key(word: &str) -> &str {
     word.split_once('=').map_or("", |(k, _)| &word[..=k.len()])
 }
 
+/// How many words at the start only say who is speaking ("PanelView:", "[main] c.e.App -"). They are no reason to
+/// think that what follows is one sentence with a name in it.
+fn author(words: &[&str]) -> usize {
+    let threads = words.iter().take_while(|w| w.starts_with('[')).count();
+    match &words[threads..] {
+        [name, ..] if name.ends_with(':') => threads + 1,
+        [_, dash, ..] if *dash == "-" => threads + 2,
+        _ => threads,
+    }
+}
+
 /// Stands for the varying place while patterns are compared.
 const HERE: &str = "\0";
 
@@ -35,7 +46,7 @@ fn pass(names: &BTreeSet<String>, skip: usize, width: usize) -> HashMap<String, 
         let words: Vec<&str> = name.split(' ').collect();
         for at in skip..(words.len() + 1).saturating_sub(width) {
             let value = &words[at..at + width];
-            let rest = words[skip..at].iter().chain(&words[at + width..]);
+            let rest = words[(skip + author(&words[skip..])).min(at)..at].iter().chain(&words[at + width..]);
             let plain = |w: &&str| !w.contains('<') || w.contains(WORD) || (width == 1 && w.ends_with(VALUE) || w.ends_with(ID));
             if !value.iter().all(plain) || !rest.clone().any(|w| !w.starts_with('<')) {
                 continue;

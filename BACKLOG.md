@@ -7,7 +7,7 @@ Ordered by what would hurt first on real, large logs.
 | # | Item | Why |
 |---|------|-----|
 | 1 | Try it on real logs from different services | everything so far is synthetic or a public sample; nothing else here matters as much |
-| 2 | Find the message inside the raw line | costs 17 points on the held-out half of the benchmark |
+| 2 | Find the message inside the raw line, in more layouts | solved for the 8 tuning systems; still costs 14 points on the held-out half. Needs new sample formats, not a look at the held-out ones |
 | 3 | Option to explain errors too | for services without an error tracker, leaving errors out is wrong |
 | 4 | Read one large file on several cores | reading and decompression use one core per run |
 | 5 | More model backends (OpenAI-compatible, local) | only Claude is implemented; each needs its host in the gateway |

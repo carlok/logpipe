@@ -74,6 +74,25 @@ struct Score {
     whole: Option<f64>,
     grouping: Grouping,
     wrong: Vec<String>,
+    wrong_whole: Vec<String>,
+}
+
+/// Which labelled groups were split and which were merged, the largest first.
+fn mistakes(shapes: &[String], labels: &[String]) -> Vec<String> {
+    let mut split: BTreeMap<&String, BTreeMap<&String, usize>> = BTreeMap::new();
+    let mut merged = split.clone();
+    for (shape, label) in shapes.iter().zip(labels) {
+        *split.entry(label).or_default().entry(shape).or_default() += 1;
+        *merged.entry(shape).or_default().entry(label).or_default() += 1;
+    }
+    let mut wrong: Vec<(usize, String)> = split
+        .values()
+        .filter(|s| s.len() > 1)
+        .map(|s| (s.values().sum(), format!("split into {}: {:?}", s.len(), s.keys().take(3).collect::<Vec<_>>())))
+        .chain(merged.iter().filter(|(_, l)| l.len() > 1).map(|(s, l)| (l.values().sum(), format!("merged {}: {s:?}", l.len()))))
+        .collect();
+    wrong.sort_by(|a, b| b.cmp(a));
+    wrong.into_iter().map(|(n, text)| format!("{n} lines {text}")).collect()
 }
 
 fn score(dir: &Path, system: &str, masker: &Masker) -> Result<Score, String> {
@@ -84,7 +103,7 @@ fn score(dir: &Path, system: &str, masker: &Masker) -> Result<Score, String> {
     let log = load(format!("{system}_2k.log"))?;
     let lines: Vec<&str> = log.lines().filter(|l| !l.trim().is_empty()).collect();
     let messages: Vec<Option<String>> =
-        lines.iter().map(|l| header::split(&masker.line(l), "2026-12-24").map(|h| parse::shape(h.message).0)).collect();
+        lines.iter().map(|l| header::split(&masker.line(l), "2026-12-24").map(|h| parse::body(&h).0)).collect();
     let read = messages.iter().flatten().count();
 
     let mut rows = csv(&load(format!("{system}_2k.log_structured.csv"))?).into_iter();
@@ -96,25 +115,12 @@ fn score(dir: &Path, system: &str, masker: &Masker) -> Result<Score, String> {
     let shapes = joined(rows.iter().map(|r| parse::shape(&masker.line(&r[content])).0).collect());
     let whole = joined(messages.into_iter().map(Option::unwrap_or_default).collect());
 
-    // which labelled groups were split, and which were merged
-    let mut split: BTreeMap<&String, BTreeMap<&String, usize>> = BTreeMap::new();
-    let mut merged = split.clone();
-    for (shape, label) in shapes.iter().zip(&labels) {
-        *split.entry(label).or_default().entry(shape).or_default() += 1;
-        *merged.entry(shape).or_default().entry(label).or_default() += 1;
-    }
-    let mut wrong: Vec<(usize, String)> = split
-        .values()
-        .filter(|s| s.len() > 1)
-        .map(|s| (s.values().sum(), format!("split into {}: {:?}", s.len(), s.keys().take(3).collect::<Vec<_>>())))
-        .chain(merged.iter().filter(|(_, l)| l.len() > 1).map(|(s, l)| (l.values().sum(), format!("merged {}: {s:?}", l.len()))))
-        .collect();
-    wrong.sort_by(|a, b| b.cmp(a));
     Ok(Score {
         read: read as f64 / lines.len().max(1) as f64,
         whole: (whole.len() == labels.len()).then(|| compare(&whole, &labels).lines),
         grouping: compare(&shapes, &labels),
-        wrong: wrong.into_iter().map(|(n, text)| format!("{n} lines {text}")).collect(),
+        wrong: mistakes(&shapes, &labels),
+        wrong_whole: if whole.len() == labels.len() { mistakes(&whole, &labels) } else { vec![] },
     })
 }
 
@@ -124,7 +130,9 @@ pub fn run(dir: &Path, explain: Option<&str>) -> Result<String, String> {
         if !TUNE.contains(&system) {
             return Err(format!("{system} is held out: looking at its mistakes would spoil the score (choose from {TUNE:?})"));
         }
-        return Ok(score(dir, system, &masker)?.wrong.iter().take(12).map(|w| format!("{w}\n")).collect());
+        let score = score(dir, system, &masker)?;
+        let list = |wrong: &[String]| wrong.iter().take(12).map(|w| format!("{w}\n")).collect::<String>();
+        return Ok(format!("message given:\n{}\nmessage found in the raw line:\n{}", list(&score.wrong), list(&score.wrong_whole)));
     }
     let mut out = format!("{:<14}{:>8}{:>10}{:>10}{:>10}{:>16}\n", "", "read", "raw ok", "lines ok", "groups ok", "found/labelled");
     for (title, systems) in [("tuned on", TUNE), ("held out", HELD_OUT)] {

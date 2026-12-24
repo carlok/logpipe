@@ -9,6 +9,7 @@ Rust command line tool. The README says what it does; this file says how to chan
     cargo run --release -- synth demo --seed 1             # logs with planted faults, answers in demo/truth.json
     cargo run --release -- run demo/logs out --backend mock-deepseek
     deploy/test.sh                                         # all of it in containers, end to end (Podman, slow)
+    target/release/logpipe bench data/bench --explain Mac  # mistakes on one tuning system, after bench/run.sh
     bench/run.sh                                           # Loghub score (Podman, downloads 10 MB once)
 
 `analyze` and `run` call Claude, which costs money, unless given `--backend mock-deepseek`.

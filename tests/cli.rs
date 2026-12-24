@@ -676,3 +676,47 @@ fn different_exceptions_are_never_merged_as_names() {
         .collect();
     assert_eq!(scanned("trace-many", &text).0.len(), 27);
 }
+
+#[test]
+fn a_component_name_alone_does_not_make_different_messages_one() {
+    let text: String = ["onHeightChanged", "cancelPeek", "setExpanded", "flingTo", "onLayout", "startTrace", "endTrace"]
+        .iter()
+        .map(|w| format!("2026-12-01T10:00:00Z INFO PanelView: {w}\n"))
+        .collect();
+    assert_eq!(scanned("component", &text).0.len(), 7);
+}
+
+#[test]
+fn the_header_of_a_line_is_not_part_of_its_message() {
+    let text = "20261201-10:00:00:606|Step_LSC|30002312|onStandStepChanged 3579\n\
+                2026-12-01 10:00:00 | INFO | billing | invoice 17 sent\n\
+                Dec  1 10:00:00 web-1 kernel: link up on eth0\n\
+                Dec  1 10:00:00 web-2 kernel: link up on eth1\n\
+                Dec  1 10:00:00 web-2 sandboxd[129] ([31211]): denied\n\
+                Dec  1 10:00:00 retrying payment\n\
+                2026-12-01T10:00:00Z retrying payment: declined\n";
+    let (all, summary) = scanned("header", text);
+    assert_eq!(all, pairs(&[
+        ("app INFO Step_LSC: onStandStepChanged <*>", 1),
+        ("app INFO billing: invoice <*> sent", 1),
+        ("app INFO kernel: link up on <*>", 2),
+        ("app INFO retrying payment", 1),
+        ("app INFO retrying payment: declined", 1),
+        ("app INFO sandboxd: denied", 1),
+    ]));
+    assert_eq!(summary["unparsed"], 0);
+}
+
+#[test]
+fn the_name_of_a_thread_is_not_part_of_the_message() {
+    let text = "2026-12-01 10:00:00,123 INFO [main] com.shop.Pay: started\n\
+                2026-12-01 10:00:00,123 INFO [event handler for orders] com.shop.Pay: started\n\
+                2026-12-01 10:00:00,123 INFO [pool-1-thread-7] com.shop.Pay - started\n\
+                2026-12-01 10:00:00,123 INFO [billing] invoice sent\n\
+                2026-12-01 10:00:00,123 INFO [billing] result: ok\n";
+    assert_eq!(scanned("thread", text).0, pairs(&[
+        ("app INFO [billing] invoice sent", 1),
+        ("app INFO [billing] result: ok", 1),
+        ("app INFO com.shop.Pay: started", 3),
+    ]));
+}

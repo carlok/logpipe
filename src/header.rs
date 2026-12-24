@@ -11,6 +11,8 @@ pub struct Stamp {
 pub struct Header<'a> {
     pub stamp: Stamp,
     pub level: Option<&'static str>,
+    /// The component or process the line names as its author
+    pub speaker: Option<&'a str>,
     pub message: &'a str,
     /// What the program wrote, indentation included, when only a time was put in front of it
     pub bare: &'a str,
@@ -266,13 +268,48 @@ fn letter_level(text: &str) -> Option<(&'static str, &str)> {
     text.split_once(&format!(" {letter} ")).map(|(_, rest)| (level, rest))
 }
 
-/// "host sshd[123]: message" without the host and the process number
-fn without_host(text: &str) -> Option<(&str, &str)> {
+/// "host sshd[123]: message" as the name of the process and its message. The kernel and some others give no number;
+/// they are recognised only where the time is written as syslog does, since "retrying payment: failed" looks the same.
+fn syslog(text: &str, classic: bool) -> Option<(&str, &str)> {
     let (_, rest) = text.split_once(' ')?;
     let (process, message) = rest.split_once(": ")?;
-    let name = process.split('[').next()?;
+    // macOS: "sandboxd[129] ([31211]): message"
+    let process = process.split_once(" (").map_or(process, |(process, _)| process);
+    let name = process.split(['[', '(']).next()?;
     let numbered = process.ends_with(']') && process.contains('[');
-    (numbered && !name.is_empty() && !process.contains(' ')).then_some((name, message))
+    ((numbered || classic) && !name.is_empty() && !process.contains(' ')).then_some((name, message))
+}
+
+/// "component|1234|message": the component, and the message without them
+fn piped(text: &str) -> Option<(&str, &str)> {
+    let field = |text: &'_ str| -> Option<(usize, usize)> {
+        let end = text.find('|')?;
+        let name = text[..end].trim();
+        (!name.is_empty() && !name.contains(' ')).then_some((end, end + 1))
+    };
+    let (end, next) = field(text)?;
+    let (name, mut message) = (text[..end].trim(), &text[next..]);
+    if !name.bytes().any(|b| b.is_ascii_alphabetic()) {
+        return None;
+    }
+    while let Some((end, next)) = field(message).filter(|&(end, _)| message[..end].trim().bytes().all(|b| b.is_ascii_digit())) {
+        debug_assert!(end < next);
+        message = &message[next..];
+    }
+    Some((name, message.trim_start()))
+}
+
+/// log4j's "[thread name] com.shop.Pay: message" as the logger and the message. The logger must look like a class:
+/// in "[billing] result: ok" the words matter.
+fn threaded(text: &str) -> Option<(&str, &str)> {
+    let (_, rest) = text.strip_prefix('[')?.split_once("] ")?;
+    let (logger, rest) = rest.trim_start().split_once(' ')?;
+    let (logger, message) = match logger.strip_suffix(':') {
+        Some(logger) => (logger, rest),
+        None => (logger, rest.trim_start().strip_prefix("- ")?),
+    };
+    let class = logger.contains('.') && logger.bytes().all(|b| b.is_ascii_alphanumeric() || b"._$".contains(&b));
+    class.then_some((logger, message))
 }
 
 /// `None` when no time is found near the start of the line.
@@ -296,17 +333,22 @@ pub fn split<'a>(line: &'a str, today: &str) -> Option<Header<'a>> {
     };
     if let Some(level) = glog.filter(|_| line.as_bytes()[start + 1].is_ascii_digit()) {
         let message = rest.split_once("] ").map_or(rest, |(_, message)| message);
-        return Some(Header { stamp, level: Some(level), message, bare: "" });
+        return Some(Header { stamp, level: Some(level), speaker: None, message, bare: "" });
     }
+    let pipes = after.trim_start().starts_with('|');
     if let Some((level, message)) = letter_level(rest).or_else(|| find_level(rest)) {
-        return Some(Header { stamp, level: Some(level), message: message.trim_start_matches(SEPARATORS), bare: "" });
+        let message = message.trim_start_matches(SEPARATORS);
+        let found = if pipes { piped(message) } else { threaded(message) };
+        let (speaker, message) = found.map_or((None, message), |(name, message)| (Some(name), message));
+        return Some(Header { stamp, level: Some(level), speaker, message, bare: "" });
     }
-    let (message, bare) = match without_host(rest) {
-        // the name of the process stays: it says who is speaking
-        Some((name, bare)) => (&rest[name.as_ptr() as usize - rest.as_ptr() as usize..], bare),
-        None => (rest, after),
-    };
-    Some(Header { stamp, level: None, message, bare })
+    // "Dec  1 10:00:00", with no year and no day of the week
+    let classic = name(line.get(start..start + 3).unwrap_or(""), &MONTHS).is_some();
+    let found = if pipes { piped(rest) } else { syslog(rest, classic) };
+    Some(match found {
+        Some((name, message)) => Header { stamp, level: None, speaker: Some(name), message, bare: message },
+        None => Header { stamp, level: None, speaker: None, message: rest, bare: after },
+    })
 }
 
 #[cfg(test)]
@@ -365,10 +407,10 @@ mod tests {
     fn level_and_message_after_any_kind_of_prefix() {
         for (line, level, message) in [
             ("2026-12-01T10:00:00Z INFO login ok", Some("INFO"), "login ok"),
-            ("2026-12-01 10:00:00.123 WARN  [main] c.e.App - low disk", Some("WARNING"), "[main] c.e.App - low disk"),
+            ("2026-12-01 10:00:00.123 WARN  [main] c.e.App - low disk", Some("WARNING"), "low disk"),
             ("2026-12-01 10:00:00 [http-1] ERROR c.e.App - boom", Some("ERROR"), "c.e.App - boom"),
             ("[Tue Dec 01 10:00:00 2026] [notice] workerEnv ok", Some("NOTICE"), "workerEnv ok"),
-            ("Dec  1 10:00:00 web1 sshd[24200]: Failed password", None, "sshd[24200]: Failed password"),
+            ("Dec  1 10:00:00 web1 sshd[24200]: Failed password", None, "Failed password"),
             ("12-01 10:00:00.1  1702  2395 D Window: shown", Some("DEBUG"), "Window: shown"),
             ("I1201 10:00:00.123456    1234 node.go:10] Ready", Some("INFO"), "Ready"),
             ("time=\"2026-12-01T10:00:00Z\" level=warning msg=\"slow\"", Some("WARNING"), "msg=\"slow\""),
