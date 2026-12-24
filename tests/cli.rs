@@ -572,6 +572,33 @@ fn muted_patterns_are_left_out_and_counted() {
     assert!(report.contains("2 muted"), "{report}");
 }
 
+#[test]
+fn listed_names_reach_no_summary() {
+    let dir = tmp("names");
+    let (list, logs) = (dir.join("names.txt"), dir.join("logs"));
+    fs::create_dir_all(&logs).unwrap();
+    fs::write(&list, "# people and computers\n\n  Anna Rossi \nmarvin\n").unwrap();
+    fs::write(logs.join("marvin-app.log"), "2026-12-01T10:00:00Z INFO hello Anna Rossi\n2026-12-01T10:00:01Z WARN marvin is slow\n").unwrap();
+    let json = r#"{"time":"2026-12-01T10:00:00Z","msg":"hi anna.rossi","note":"ask MARVIN","marvin":1}"#;
+    let apple = r#"{"timestamp":"2026-12-01 10:00:00+0100","messageType":"Default","eventMessage":"x","processImagePath":"/a/Marvin"}"#;
+    fs::write(logs.join("web.json"), format!("{json}\n{apple}\n")).unwrap();
+    let trace = "2026-12-01T10:00:00Z INFO failed\njava.lang.Error: no Anna Rossi\n\tat com.shop.Pay.charge(Pay.java:42)\n";
+    fs::write(logs.join("trace.log"), trace).unwrap();
+    let seen = |extra: &[&str]| {
+        let args = [&["scan", s(&logs), "--errors"], extra].concat();
+        let text = String::from_utf8(ok(&args)).unwrap().to_lowercase();
+        ["rossi", "marvin"].map(|name| text.contains(name))
+    };
+    assert_eq!(seen(&[]), [true, true]);
+    assert_eq!(seen(&["--names", s(&list)]), [false, false]);
+    // unlike a missing list of muted patterns, this one must not go unnoticed
+    let missing = logpipe(&["scan", s(&logs), "--names", s(&dir.join("missing.txt"))]).output().unwrap();
+    assert!(!missing.status.success() && missing.stdout.is_empty());
+    fs::write(&list, "x\n").unwrap();
+    let short = logpipe(&["scan", s(&logs), "--names", s(&list)]).output().unwrap();
+    assert!(!short.status.success() && String::from_utf8_lossy(&short.stderr).contains("names.txt"));
+}
+
 const JAVA: &str = "java.net.SocketTimeoutException: Read timed out for anna@mail.example\n\tat java.base/java.net.Socket.read(Socket.java:9)\n\tat com.shop.Pay.charge(Pay.java:42)\n";
 
 /// Counts by pattern, summed over the days, and the unreadable lines.

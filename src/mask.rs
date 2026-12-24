@@ -36,6 +36,17 @@ re!(LONG_HEX, r"\b[A-Fa-f0-9]{24,}\b");
 pub struct Masker {
     k0: u64,
     k1: u64,
+    names: Option<Regex>,
+}
+
+/// A listed name with any usual separator between its words: `Anna Rossi` is also `anna.rossi` and `AnnaRossi`.
+fn spellings(name: &str) -> Result<String, String> {
+    if name.chars().filter(|c| c.is_alphanumeric()).count() < 2 || !name.contains(char::is_alphabetic) {
+        return Err(format!("\"{name}\" is too short to be masked everywhere: a name needs two characters, one of them a letter"));
+    }
+    let separator = |c: char| c.is_whitespace() || matches!(c, '.' | '_' | '-');
+    let words: Vec<String> = name.split(separator).filter(|w| !w.is_empty()).map(regex::escape).collect();
+    Ok(words.join(r"[\s._-]*"))
 }
 
 fn siphash(k0: u64, k1: u64, bytes: &[u8]) -> u64 {
@@ -83,7 +94,43 @@ fn replace(text: &mut Cow<str>, re: &Regex, with: impl Fn(&Captures) -> String) 
 impl Masker {
     /// The same secret gives the same pseudonyms, so values can be compared between runs.
     pub fn new(secret: &[u8]) -> Self {
-        Self { k0: siphash(1, 2, secret), k1: siphash(3, 4, secret) }
+        Self { k0: siphash(1, 2, secret), k1: siphash(3, 4, secret), names: None }
+    }
+
+    /// Also masks these names of people or computers, wherever they stand as a word of their own.
+    pub fn with_names<'a>(mut self, names: impl IntoIterator<Item = &'a str>) -> Result<Self, String> {
+        let mut names: Vec<&str> = names.into_iter().collect();
+        names.sort_by_key(|name| std::cmp::Reverse(name.len())); // the first that matches wins: full names before parts
+        let spellings = names.into_iter().map(spellings).collect::<Result<Vec<_>, _>>()?;
+        if !spellings.is_empty() {
+            let regex = Regex::new(&format!("(?i){}", spellings.join("|")));
+            self.names = Some(regex.map_err(|_| "too many names")?);
+        }
+        Ok(self)
+    }
+
+    /// Only the listed names; `line` does this too.
+    pub fn listed<'a>(&self, text: &'a str) -> Cow<'a, str> {
+        let Some(names) = &self.names else { return Cow::Borrowed(text) };
+        // part of a longer word or number: `anna` in `Joanna`
+        let joined = |a: Option<char>, b: Option<char>| {
+            a.zip(b).is_some_and(|(a, b)| (a.is_alphabetic() && b.is_alphabetic()) || (a.is_numeric() && b.is_numeric()))
+        };
+        let (mut out, mut copied, mut from) = (String::new(), 0, 0);
+        while let Some(found) = names.find_at(text, from) {
+            let word = found.as_str();
+            if joined(text[..found.start()].chars().next_back(), word.chars().next())
+                || joined(word.chars().next_back(), text[found.end()..].chars().next())
+            {
+                from = found.start() + word.chars().next().map_or(1, char::len_utf8);
+                continue;
+            }
+            let plain: String = word.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect();
+            out += &text[copied..found.start()];
+            out += &self.pseudonym("u", &plain);
+            (copied, from) = (found.end(), found.end());
+        }
+        if copied == 0 { Cow::Borrowed(text) } else { Cow::Owned(out + &text[copied..]) }
     }
 
     /// Lets summaries say which key made them, without revealing it.
@@ -193,6 +240,9 @@ impl Masker {
         if has_run(bytes, 24, |b| b.is_ascii_hexdigit(), |_| true) {
             replace(&mut text, &LONG_HEX, |_| "<secret>".into());
         }
+        if let Cow::Owned(new) = self.listed(&text) {
+            text = Cow::Owned(new);
+        }
         text
     }
 }
@@ -203,6 +253,28 @@ mod tests {
 
     fn mask(line: &str) -> String {
         Masker::new(b"test").line(line).into_owned()
+    }
+
+    #[test]
+    fn listed_names_are_masked_in_every_usual_spelling() {
+        let masker = Masker::new(b"test").with_names(["Anna Rossi", "anna", "Zoë", "build-box.7", "O'Neil (ext)"]).unwrap();
+        let person = masker.pseudonym("u", "annarossi");
+        for written in ["Anna Rossi", "ANNA  ROSSI", "anna.rossi", "anna_rossi", "AnnaRossi", "anna-rossi"] {
+            assert_eq!(masker.line(&format!("call from {written}, again")), format!("call from {person}, again"));
+        }
+        for line in ["Anna's Mac", "anna2 joined", "x_anna_y", "(ZOË)", "on Build-Box.7:", "by O'Neil (ext)", "at anna.example", "mail bob@anna.example"] {
+            let out = masker.line(line).to_lowercase();
+            assert!(out.contains("u:") && !["anna", "zoë", "build", "neil"].iter().any(|n| out.contains(n)), "{line} -> {out}");
+        }
+        for line in ["Joanna called", "annals of history", "savannah anna\u{e8}"] {
+            assert_eq!(masker.line(line), line);
+        }
+        // a rejected match does not hide a good one right after it
+        assert!(masker.line("annanna anna").ends_with(&masker.pseudonym("u", "anna")));
+        assert_eq!(Masker::new(b"test").with_names([]).unwrap().line("anna"), "anna");
+        for bad in ["a", "-", "7"] {
+            assert!(Masker::new(b"test").with_names([bad]).is_err(), "{bad} would match nearly everything");
+        }
     }
 
     #[test]

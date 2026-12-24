@@ -17,8 +17,10 @@ run_once() {
   fi
   errors=
   case ${LOGPIPE_ERRORS:-0} in 1 | true | yes) errors=--errors ;; esac
+  names=
+  if [ -e /state/names.txt ]; then names="--names /state/names.txt"; fi
   # shellcheck disable=SC2086
-  logpipe scan /logs $recent $errors --by-day /state/history --before "$today" --key-file /state/key || return 1
+  logpipe scan /logs $recent $errors $names --by-day /state/history --before "$today" --key-file /state/key || return 1
 
   yesterday=$(date -u -d "$today - 1 day" +%F)
   if [ ! -e "/state/history/$yesterday.json" ]; then

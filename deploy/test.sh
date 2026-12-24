@@ -32,7 +32,8 @@ gzip data/test/demo/logs/mail.log && mv data/test/demo/logs/mail.log.gz data/tes
 
 # a second worker, whose logs stopped weeks ago
 mkdir -p data/test/quiet/logs data/test/quiet/state data/test/quiet/outbox
-echo '2026-12-01T10:00:00Z INFO hello' > data/test/quiet/logs/app.log
+echo '2026-12-01T10:00:00Z INFO hello Anna Rossi' > data/test/quiet/logs/app.log
+echo 'anna rossi' > data/test/quiet/state/names.txt
 podman run -d --rm --name logpipe-test-quiet --network none -e LOGPIPE_AT=0 -v "$PWD/data/test/quiet/logs:/logs:ro" \
   -v "$PWD/data/test/quiet/state:/state" -v "$PWD/data/test/quiet/outbox:/outbox" localhost/logpipe-worker >/dev/null
 
@@ -54,6 +55,9 @@ ok "14 days of history, gzipped log read, no raw address past the worker"
 
 grep -q 'No readable log line' data/test/quiet/outbox/*.notice || fail "silent logs went unnoticed"
 ok "worker: says so when the logs go silent"
+grep -q 'hello' data/test/quiet/state/history/2026-12-01.json || fail "no summary of the quiet logs"
+! grep -qi 'rossi' data/test/quiet/state/history/2026-12-01.json || fail "a name in names.txt was not masked"
+ok "worker: masks the names in names.txt"
 
 [ "$(in_service worker ls /sys/class/net | tr -d '[:space:]')" = lo ] || fail "the worker has a network"
 ok "worker: no network"

@@ -67,6 +67,10 @@ Kubernetes output, the macOS system log (`log show --style ndjson`), `.gz` and r
 `--errors` with `scan` and `run`, or `LOGPIPE_ERRORS=1 ./up.sh`. It can be switched at any time: errors are compared only
 with days on which they were kept.
 
+**Names:** list people and computers, one a line, in `data/state/names.txt` (or `--names FILE` with `scan` and `run`).
+They are masked in any case and usual spelling: `Anna Rossi` also covers `anna.rossi`, but not `Anna` alone. Summaries made
+before a name was listed keep it.
+
 **Muting:** copy pattern lines from a report into `data/state/muted.txt`.
 
 ## Measurements
@@ -84,7 +88,7 @@ scores 0, Linux 30%. When the message must also be found inside the raw line, 77
 
 ## Limits
 
-- Masking is pattern matching. It hides the owner of a home folder, but misses names in free text, phone numbers and street addresses. Treat `data/` as
+- Masking is pattern matching. It hides the owner of a home folder, but misses names in free text unless you list them, phone numbers and street addresses. Treat `data/` as
   sensitive, and decide whether masked excerpts may go to your model provider.
 - A fault that changes no count, speed or spread is invisible. This is a daily review, not an alarm.
 - A stack trace at the start of a file, with no dated line before it, counts as unreadable.

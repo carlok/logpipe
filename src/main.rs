@@ -44,6 +44,9 @@ struct ScanOptions {
     /// File holding the pseudonym secret, created if missing. Without it (or LOGPIPE_KEY) each run uses a new one
     #[arg(long)]
     key_file: Option<PathBuf>,
+    /// File with names of people and computers to mask, one a line, in any case and spelling (Anna Rossi, anna.rossi)
+    #[arg(long, value_name = "FILE")]
+    names: Option<PathBuf>,
     /// Worker threads (default: one per core)
     #[arg(long)]
     threads: Option<usize>,
@@ -211,11 +214,19 @@ fn cutoff(before: Option<&str>) -> Option<String> {
 }
 
 fn scan_files(files: &[PathBuf], options: &ScanOptions) -> Result<Summary> {
-    let masker = masker(options.key_file.as_deref())?;
-    let inputs = input::files(files, options.modified_within)?
+    let mut masker = masker(options.key_file.as_deref())?;
+    if let Some(path) = &options.names {
+        let list = read(path)?;
+        let names = list.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#'));
+        masker = masker.with_names(names).map_err(|e| format!("{}: {e}", path.display()))?;
+    }
+    let mut inputs = input::files(files, options.modified_within)?
         .iter()
         .map(|path| input::open(path, &options.source, options.errors))
         .collect::<Result<Vec<_>>>()?;
+    for input in &mut inputs {
+        input.origin.source = masker.listed(&input.origin.source).into_owned(); // it comes from the file's name
+    }
     let threads = options.threads.unwrap_or_else(|| std::thread::available_parallelism().map_or(1, usize::from));
     let mut summary = scan::scan(inputs, &masker, threads).map_err(|e| e.to_string())?;
     if options.errors {
