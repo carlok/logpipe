@@ -1,7 +1,7 @@
 //! Fixed-size statistics that can be merged, so memory does not grow with the number of lines and
 //! summaries from different cores, hosts or days can be added together.
 
-use crate::parse::Event;
+use crate::parse::{Event, web_status};
 use serde::{Deserialize, Serialize};
 use siphasher::sip::SipHasher13;
 use std::collections::{BTreeMap, BTreeSet};
@@ -205,15 +205,25 @@ impl PatternDay {
     }
 }
 
+/// Goes up when the same line gets another pattern: older summaries cannot be compared then.
+/// deploy/worker.sh has the same number.
+pub const FORMAT: u32 = 2;
+
 /// Everything one scan learned: pattern -> day -> statistics.
 #[derive(Clone, Default, Serialize, Deserialize, Debug)]
 pub struct Summary {
+    /// Missing, so 0, in summaries made before patterns were named as they are now
+    #[serde(default)]
+    pub format: u32,
     pub keys: BTreeSet<String>,
     pub patterns: BTreeMap<String, BTreeMap<String, PatternDay>>,
     pub already_reported: BTreeMap<String, u64>,
     /// Days whose errors are among the patterns instead of only counted
     #[serde(default)]
     pub error_days: BTreeSet<String>,
+    /// Source -> days with a readable line in it
+    #[serde(default)]
+    pub sources: BTreeMap<String, BTreeSet<String>>,
     pub unparsed: u64,
 }
 
@@ -234,10 +244,17 @@ impl Summary {
         }
     }
 
+    pub fn saw(&mut self, source: &str, day: &str) {
+        self.sources.entry(source.to_string()).or_default().insert(day.to_string());
+    }
+
     pub fn merge(&mut self, other: Summary) {
         self.keys.extend(other.keys);
         self.unparsed += other.unparsed;
         self.error_days.extend(other.error_days);
+        for (source, days) in other.sources {
+            self.sources.entry(source).or_default().extend(days);
+        }
         for (day, count) in other.already_reported {
             *self.already_reported.entry(day).or_default() += count;
         }
@@ -256,7 +273,7 @@ impl Summary {
     /// Joins patterns that differ only by a name in the sentence.
     pub fn collapse(&mut self) {
         // web patterns are routes, and their words are not names
-        let names = self.patterns.keys().filter(|n| *n != OTHER && !n.starts_with("web ") && !n.contains(" EXCEPTION "));
+        let names = self.patterns.keys().filter(|n| *n != OTHER && web_status(n).is_none() && !n.contains(" EXCEPTION "));
         for (old, new) in crate::collapse::names(names.cloned(), 2) {
             let days = self.patterns.remove(&old).expect("listed above");
             let mine = self.patterns.entry(new).or_default();
@@ -291,6 +308,8 @@ impl Summary {
         self.patterns.retain(|_, days| !days.is_empty());
         self.already_reported.retain(|day, _| keep(day));
         self.error_days.retain(|day| keep(day));
+        self.sources.values_mut().for_each(|days| days.retain(|day| keep(day)));
+        self.sources.retain(|_, days| !days.is_empty());
     }
 
     pub fn days(&self) -> BTreeSet<&str> {

@@ -23,6 +23,39 @@ fn is_log(name: &str) -> bool {
     !name.starts_with('.') && EXTENSIONS.iter().any(|e| name.ends_with(e))
 }
 
+/// `-7f9c6d5b8-x2x4z`, which Kubernetes adds to a pod's name. It uses no vowels, so words are safe.
+fn without_pod(name: &str) -> Option<&str> {
+    let random = |s: &str| s.bytes().all(|b| b"bcdfghjklmnpqrstvwxz2456789".contains(&b));
+    let (rest, pod) = name.rsplit_once('-')?;
+    let (rest, set) = rest.rsplit_once('-')?;
+    (pod.len() == 5 && random(pod) && (6..=10).contains(&set.len()) && random(set)).then_some(rest)
+}
+
+/// Drops, from the end, what differs between the files of one source: extension, date, rotation, replica, pod.
+fn without_endings(mut name: &str) -> &str {
+    let numbered = |name| {
+        let (rest, number): (&str, &str) = str::rsplit_once(name, ['.', '-', '_'])?;
+        (!number.is_empty() && number.bytes().all(|b| b.is_ascii_digit())).then_some(rest)
+    };
+    while let Some(rest) =
+        EXTENSIONS.iter().find_map(|e| name.strip_suffix(e)).or_else(|| numbered(name)).or_else(|| without_pod(name))
+    {
+        name = rest;
+    }
+    name
+}
+
+/// The name that a file's patterns are filed under. It is one word: patterns are split at spaces.
+fn source_of(file: &str) -> String {
+    let file = file.strip_suffix(".gz").unwrap_or(file);
+    let named = |s: &&str| s.contains(char::is_alphabetic);
+    let parts = without_endings(file).split('_').map(|part| Some(without_endings(part)).filter(named).unwrap_or(part));
+    let source = parts.collect::<Vec<_>>().join("_");
+    // a file named after nothing but its date
+    let source = if named(&source.as_str()) { source } else { file.split('.').next().unwrap_or_default().to_string() };
+    if source.contains(char::is_alphanumeric) { source.split_whitespace().collect::<Vec<_>>().join("_") } else { "log".into() }
+}
+
 /// Log files under a directory. Links to directories are not followed: they can loop.
 fn walk(dir: &Path, since: Option<SystemTime>, found: &mut Vec<PathBuf>) -> io::Result<()> {
     for entry in fs::read_dir(dir)? {
@@ -77,13 +110,13 @@ fn day_of(time: SystemTime) -> String {
     from_seconds(seconds as i64).map_or_else(String::new, |stamp| stamp.day)
 }
 
-/// `-` is standard input, filed under `stdin_source`; a file is filed under its name up to the first dot or dash.
+/// `-` is standard input, filed under `stdin_source`; a file is filed under its name, see `source_of`.
 pub fn open(path: &Path, stdin_source: &str, errors: bool) -> Result<Input, String> {
     if path == Path::new("-") {
         return Ok(Input { origin: Origin { source: stdin_source.to_string(), today: day_of(SystemTime::now()), errors }, reader: Box::new(BufReader::new(io::stdin())) });
     }
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let source = name.split(['.', '-']).next().filter(|s| !s.is_empty()).unwrap_or("log").to_string();
+    let source = source_of(&name);
     let file = fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let today = day_of(file.metadata().and_then(|m| m.modified()).unwrap_or_else(|_| SystemTime::now()));
     let file: Box<dyn Read> = if name.ends_with(".gz") { Box::new(MultiGzDecoder::new(file)) } else { Box::new(file) };
@@ -94,6 +127,25 @@ pub fn open(path: &Path, stdin_source: &str, errors: bool) -> Result<Input, Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_source_is_the_file_name_without_what_changes() {
+        for (name, source) in [
+            ("app.log", "app"), ("app.log.2.gz", "app"), ("app.log-20261224.gz", "app"), ("app-2026-12-24.log", "app"),
+            ("app.2026-12-24.log", "app"), ("app_20261224.json", "app"), ("app.log.2026-12-24", "app"),
+            ("my-first.log", "my-first"), ("my-second.log", "my-second"), ("api.beta.jsonl", "api.beta"), ("syslog", "syslog"),
+            ("order_worker.log", "order_worker"), ("My App.log", "My_App"),
+            // replicas of one service belong together
+            ("web-1.log", "web"), ("web-2.log", "web"), ("db-0", "db"),
+            ("api-7f9c6d5b8-x2x4z.log", "api"), ("api-7f9c6d5b8-x2x4z_prod_api-0.log", "api_prod_api"),
+            // ordinary words are not pod names
+            ("web-http2.log", "web-http2"), ("my-background-tasks.log", "my-background-tasks"), ("log-v2.log", "log-v2"),
+            // something is always left
+            (".log", "log"), ("2026-12-24.log", "2026-12-24"), ("", "log"), ("-", "log"),
+        ] {
+            assert_eq!(source_of(name), source, "{name}");
+        }
+    }
 
     #[test]
     fn log_names() {

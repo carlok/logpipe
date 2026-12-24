@@ -1,6 +1,7 @@
 //! Compares the last day with the days before it and keeps what differs.
 
 use crate::header::is_error;
+use crate::parse::web_status;
 use crate::stats::{PatternDay, Summary};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -10,6 +11,8 @@ const MAX_CHANGED: usize = 30;
 const MAX_UNCHANGED: usize = 50;
 /// New patterns are the ones a stranger can produce at will, so they cannot take every place.
 const MAX_NEW: usize = 15;
+/// For how many days a pattern, or a source, is called new
+const NEW_DAYS: usize = 3;
 /// Places kept for steady errors, which are rare next to ordinary lines
 const MAX_STEADY_ERRORS: usize = 25;
 /// A smaller difference is noise, whatever its share: 1 ms more is 100% more of 1 ms.
@@ -38,15 +41,27 @@ pub struct Entry {
     pub samples: Vec<String>,
 }
 
+/// A log that was not there before. All its patterns are new, which says nothing about them.
+#[derive(Serialize, Deserialize, Debug)]
+pub struct NewSource {
+    pub source: String,
+    pub since: String,
+}
+
 #[derive(Serialize, Deserialize, Debug)]
 pub struct Digest {
     pub day: String,
     pub days_of_history: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub new_sources: Vec<NewSource>,
     pub changed: Vec<Entry>,
     pub unchanged: Vec<Entry>,
     pub patterns_left_out: usize,
     #[serde(default)]
     pub muted: usize,
+    /// Summaries that could not be compared because their patterns have other names
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub older_summaries: Option<usize>,
     #[serde(default)]
     pub errors_included: bool,
     pub already_reported: u64,
@@ -68,11 +83,10 @@ fn weekend(day: &str) -> bool {
 
 /// Errors, 5xx responses and stack traces: what a scan without errors leaves out, wholly or in part.
 pub fn about_errors(pattern: &str) -> bool {
-    let mut words = pattern.split(' ');
-    let (first, second) = (words.next(), words.next().unwrap_or(""));
-    if first == Some("web") && words.clone().count() == 2 {
-        return words.nth(1).is_some_and(|status| status.starts_with('5'));
+    if let Some(status) = web_status(pattern) {
+        return status.starts_with('5');
     }
+    let second = pattern.split(' ').nth(1).unwrap_or("");
     is_error(second) || second == "EXCEPTION"
 }
 
@@ -110,7 +124,7 @@ fn signals(by_day: &BTreeMap<String, PatternDay>, days: &[&str]) -> Vec<String> 
     let present: Vec<&PatternDay> = base.iter().filter_map(|d| by_day.get(*d)).collect();
 
     let mut out = vec![];
-    if days.len() > 3 && n > 0.0 && !days[..days.len() - 3].iter().any(|d| by_day.contains_key(*d)) {
+    if days.len() > NEW_DAYS && n > 0.0 && !days[..days.len() - NEW_DAYS].iter().any(|d| by_day.contains_key(*d)) {
         out.push("new");
     }
     if n >= 10.0 && n > mean * 1.5 && n > mean + 3.0 * spread {
@@ -178,6 +192,10 @@ pub fn digest(summary: &Summary, mute: &BTreeSet<String>) -> Option<Digest> {
         } else {
             continue;
         };
+        // nor do days before this log existed; a silent day after that counts, or an outage would be missed
+        let source = name.split(' ').next().and_then(|source| summary.sources.get(source)?.first());
+        let first = source.map_or(0, |since| days.partition_point(|day| day < &since.as_str()));
+        let days = &days[first.min(days.len() - 1)..];
         let window = &days[days.len().saturating_sub(10)..];
         let past: Vec<f64> = days[..days.len() - 1].iter().map(|d| by_day.get(*d).map_or(0.0, |s| s.n as f64)).collect();
         let now = by_day.get(today);
@@ -232,6 +250,12 @@ pub fn digest(summary: &Summary, mute: &BTreeSet<String>) -> Option<Digest> {
             !about_errors(&e.pattern) || errors > MAX_STEADY_ERRORS
         });
     }
+    let known = &days[..all_days.saturating_sub(NEW_DAYS)];
+    let new_sources = (summary.sources.iter())
+        .filter_map(|(source, seen)| Some((source, seen.first()?)))
+        .filter(|(_, since)| known.last().is_some_and(|day| since.as_str() > *day))
+        .map(|(source, since)| NewSource { source: source.clone(), since: since.clone() })
+        .collect();
     let left_out = changed.len().saturating_sub(MAX_CHANGED) + unchanged.len().saturating_sub(MAX_UNCHANGED);
     changed.truncate(MAX_CHANGED);
     unchanged.truncate(MAX_UNCHANGED);
@@ -240,10 +264,12 @@ pub fn digest(summary: &Summary, mute: &BTreeSet<String>) -> Option<Digest> {
     Some(Digest {
         day: today.to_string(),
         days_of_history: days.len() - 1,
+        new_sources,
         changed,
         unchanged,
         patterns_left_out: left_out,
         muted,
+        older_summaries: None,
         errors_included,
         already_reported: summary.already_reported.get(today).copied().unwrap_or(0),
         unparsed_lines: summary.unparsed,

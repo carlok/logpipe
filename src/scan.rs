@@ -4,7 +4,7 @@ use crate::json;
 use crate::mask::Masker;
 use crate::header::{Stamp, stamp};
 use crate::parse::{Event, Origin, Parsed, parse};
-use crate::stats::Summary;
+use crate::stats::{FORMAT, Summary};
 use crate::trace::{Builder, Found};
 use std::io::{self, BufRead, Read};
 use std::sync::mpsc::{Receiver, sync_channel};
@@ -93,6 +93,8 @@ struct Before {
 struct Follower<'a> {
     summary: &'a mut Summary,
     origin: &'a Origin,
+    /// The day of the last dated line
+    day: String,
     traces: Builder,
     before: Option<Before>,
     /// The time of the trace being read, where its lines have one
@@ -150,6 +152,12 @@ impl Follower<'_> {
     }
 
     fn take(&mut self, parsed: Parsed, line: String) {
+        if let Parsed::Event(Event { day, .. }) | Parsed::Known(day) = &parsed
+            && *day != self.day
+        {
+            self.summary.saw(&self.origin.source, day);
+            self.day.clone_from(day);
+        }
         match parsed {
             // a broken JSON object: never part of a trace, and not safe to keep
             Parsed::Unreadable if line.is_empty() => {
@@ -211,7 +219,7 @@ fn work(jobs: &Mutex<Receiver<Job>>, masker: &Masker) -> Summary {
         let Ok((origin, chunk)) = job else { return summary };
         let body = chunk.strip_suffix(b"\n").unwrap_or(&chunk);
         let mut follower =
-            Follower { summary: &mut summary, origin: &origin, traces: Builder::default(), before: None, stamp: None, held: None };
+            Follower { summary: &mut summary, origin: &origin, day: String::new(), traces: Builder::default(), before: None, stamp: None, held: None };
         for raw in body.split(|&b| b == b'\n') {
             if let Some((parsed, line)) = read(&origin, raw, masker) {
                 follower.take(parsed, line);
@@ -253,6 +261,7 @@ pub fn scan(inputs: Vec<Input>, masker: &Masker, threads: usize) -> io::Result<S
     summary.collapse();
     summary.prune();
     summary.keys.insert(masker.fingerprint());
+    summary.format = FORMAT;
     Ok(summary)
 }
 

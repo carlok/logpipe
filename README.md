@@ -63,6 +63,11 @@ See a [sample report](docs/sample-report.txt).
 **Input:** text in about 20 time formats (syslog, nginx, Apache, log4j, logfmt, Android...), JSON lines, Docker and
 Kubernetes output, the macOS system log (`log show --style ndjson`), `.gz` and rotated files. Stack traces from Java, .NET, Python, JavaScript, Go, Rust, PHP and Ruby.
 
+**Sources:** each pattern starts with the name of its log file, without extension, dates, rotation and replica numbers, and
+Kubernetes pod suffixes: `my-api-2.log.1.gz` is `my-api`. Requests in JSON lines are grouped by path if they have a method,
+a status and a field such as `url`, `path`, `uri`, `route` or `endpoint`. A log that is new is reported once, not pattern
+by pattern.
+
 **Errors:** ERROR lines and 5xx responses are only counted, because an error tracker usually shows them. Without one, use
 `--errors` with `scan` and `run`, or `LOGPIPE_ERRORS=1 ./up.sh`. It can be switched at any time: errors are compared only
 with days on which they were kept.
@@ -72,6 +77,9 @@ They are masked in any case and usual spelling: `Anna Rossi` also covers `anna.r
 before a name was listed keep it.
 
 **Muting:** copy pattern lines from a report into `data/state/muted.txt`.
+
+**Updating from 0.1:** patterns are named differently (`web GET /x 200` now starts with the log's name), so older summaries
+cannot be compared. The containers read all logs that are still there again; otherwise, scan again. Check `muted.txt`.
 
 ## Measurements
 

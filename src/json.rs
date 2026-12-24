@@ -247,7 +247,7 @@ fn event(origin: &Origin, object: &Map<String, Value>, day: String, time: String
             }
             let status = r.status.to_string();
             let route = parse::route(&masker.line(&r.url), &status);
-            (format!("web {} {route} {status}", r.method), ip.into_iter().collect())
+            (format!("{} {} {route} {status}", origin.source, r.method), ip.into_iter().collect())
         }
         None => {
             let (mut body, from_message) = parse::shape(&message);
@@ -455,20 +455,20 @@ mod tests {
     fn a_request_is_recognised_by_any_usual_field_name() {
         for name in ["url", "path", "uri", "route", "endpoint", "request_path", "uriPath", "url.path", "http.route"] {
             let e = event_of(json!({"time": 1798797600, "msg": "request", "method": "GET", name: "/orders/42", "status": 200}));
-            assert_eq!(e.pattern, "web GET /orders/{id} 200", "{name}");
+            assert_eq!(e.pattern, "app GET /orders/{id} 200", "{name}");
         }
         let otel = json!({"time": 1798797600, "http.request.method": "GET", "url.path": "/a", "http.response.status_code": 201});
-        assert_eq!(event_of(otel).pattern, "web GET /a 201");
+        assert_eq!(event_of(otel).pattern, "app GET /a 201");
         // the address that was asked for says more than the name of a handler
         let both = json!({"time": 1798797600, "method": "GET", "route": "orders.show", "path": "/orders/7", "status": 200});
-        assert_eq!(event_of(both).pattern, "web GET /orders/{id} 200");
+        assert_eq!(event_of(both).pattern, "app GET /orders/{id} 200");
     }
 
     #[test]
     fn uuids_stay_values_after_masking() {
         let id = "550e8400-e29b-41d4-a716-446655440000";
         let e = event_of(json!({"time": 1798797600, "method": "GET", "path": format!("/files/{id}/part"), "status": 200}));
-        assert_eq!(e.pattern, "web GET /files/{id}/part 200");
+        assert_eq!(e.pattern, "app GET /files/{id}/part 200");
         let (_, sample) = run(json!({"time": 1798797600, "msg": format!("opened {id}"), "upload": id, "list": [id]}));
         assert!(!sample.contains(id) && sample.matches("uuid:").count() == 3, "{sample}");
     }

@@ -1,6 +1,6 @@
 [package]
 name = "logpipe"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 description = "Reduce huge logs to what changed, then ask a model what a person should look at"
 license = "MIT"

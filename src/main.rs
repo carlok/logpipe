@@ -18,7 +18,7 @@ mod trace;
 use clap::{Args, Parser, Subcommand};
 use mask::Masker;
 use serde::de::DeserializeOwned;
-use stats::Summary;
+use stats::{FORMAT, Summary};
 use analyst::Backend;
 use clap::builder::{PossibleValue, PossibleValuesParser};
 use std::collections::BTreeSet;
@@ -250,8 +250,11 @@ fn write_by_day(summary: &Summary, dir: &Path) -> Result<()> {
             one.unparsed = 0; // unreadable lines have no date: file them once, under the newest day
         }
         let path = dir.join(format!("{day}.json"));
-        if path.exists() && lines(&read_json::<Summary>(&path)?) > lines(&one) {
-            continue;
+        if path.exists() {
+            let old = read_json::<Summary>(&path)?;
+            if old.format == one.format && lines(&old) > lines(&one) {
+                continue;
+            }
         }
         write_private(&path, &json(&one)?)?;
     }
@@ -271,8 +274,17 @@ fn muted(path: Option<&Path>) -> Result<BTreeSet<String>> {
 
 fn merged(summaries: &[PathBuf], before: Option<&str>, mute: Option<&Path>) -> Result<diff::Digest> {
     let mut total = Summary::default();
+    let mut older = 0;
     for path in summaries {
-        total.merge(read_json(path)?);
+        let summary: Summary = read_json(path)?;
+        if summary.format == FORMAT {
+            total.merge(summary);
+        } else {
+            older += 1;
+        }
+    }
+    if older == summaries.len() {
+        return Err("all summaries were made by an older version of logpipe: scan the logs again".into());
     }
     if total.keys.len() > 1 {
         eprintln!("warning: summaries were made with different keys; pseudonyms do not match between them (use --key-file)");
@@ -281,7 +293,8 @@ fn merged(summaries: &[PathBuf], before: Option<&str>, mute: Option<&Path>) -> R
         total.retain_days(|day| day < cutoff.as_str());
     }
     total.collapse();
-    diff::digest(&total, &muted(mute)?).ok_or_else(|| "nothing to compare: no readable log lines".into())
+    let digest = diff::digest(&total, &muted(mute)?).ok_or("nothing to compare: no readable log lines")?;
+    Ok(diff::Digest { older_summaries: (older > 0).then_some(older), ..digest })
 }
 
 fn backend(options: &ModelOptions) -> Result<Backend> {

@@ -421,14 +421,14 @@ fn common_json_shapes_are_understood() {
     assert_eq!(
         names(&digest),
         [
+            "app GET /items/{id} 200",
+            "app GET {unknown} 404",
             "app INFO event=order_shipped",
             "app INFO inner json",
             "app INFO login ok user=<*>",
             "app INFO worker started",
             "app INFO {cpu,mem}",
             "app WARNING cache miss",
-            "web GET /items/{id} 200",
-            "web GET {unknown} 404",
         ]
     );
 }
@@ -570,6 +570,97 @@ fn muted_patterns_are_left_out_and_counted() {
     fs::write(&digest, d.to_string()).unwrap();
     let report = String::from_utf8(ok(&["analyze", s(&digest), "--backend", "mock"])).unwrap();
     assert!(report.contains("2 muted"), "{report}");
+}
+
+/// scan + diff over a directory
+fn compared(logs: &Path) -> Value {
+    let summary = logs.with_extension("summary");
+    fs::write(&summary, ok(&["scan", s(logs), "--errors"])).unwrap();
+    serde_json::from_slice(&ok(&["diff", s(&summary)])).unwrap()
+}
+
+#[test]
+fn a_new_source_is_one_piece_of_news() {
+    let dir = tmp("newsource");
+    let logs = dir.join("logs");
+    fs::create_dir_all(&logs).unwrap();
+    let write = |file: &str, days: std::ops::RangeInclusive<u32>, text: &dyn Fn(u32) -> Vec<&'static str>| {
+        let line = |day: u32, text: &str| (0..30).map(|i| format!("2026-12-{day:02}T10:00:{i:02}Z {text}\n")).collect::<String>();
+        fs::write(logs.join(file), days.map(|d| text(d).iter().map(|t| line(d, t)).collect::<String>()).collect::<String>()).unwrap();
+    };
+    write("old.log", 1..=8, &|_| vec!["INFO tick"]);
+    for first in [6, 7, 8] {
+        write("fresh.log", first..=8, &|_| vec!["INFO alpha ready", "ERROR beta broke"]);
+        let d = compared(&logs);
+        assert_eq!(d["new_sources"], json!([{"source": "fresh", "since": format!("2026-12-{first:02}")}]));
+        assert_eq!(d["changed"], json!([]), "since day {first}");
+        let alpha = patterns(&d, "unchanged").into_iter().find(|p| p["pattern"] == "fresh INFO alpha ready").unwrap();
+        assert_eq!((&alpha["days_compared"], &alpha["usual"]), (&json!(8 - first), &json!(if first == 8 { 0 } else { 30 })));
+    }
+    // known for four days: no news any more, but something new in it is
+    write("fresh.log", 5..=8, &|day| if day == 8 { vec!["INFO alpha ready", "WARN gamma lost"] } else { vec!["INFO alpha ready"] });
+    let d = compared(&logs);
+    assert_eq!(d["new_sources"], Value::Null);
+    assert_eq!(flagged(&d, "fresh WARNING gamma lost")["signals"], json!(["new", "up"]));
+    assert_eq!(patterns(&d, "changed").len(), 1);
+    // days of silence after the first one count: a source that stops is not forgotten
+    write("fresh.log", 1..=7, &|_| vec!["INFO alpha ready"]);
+    assert!(has_signal(&flagged(&compared(&logs), "fresh INFO alpha ready"), "down"));
+    // the report says it without a model
+    write("fresh.log", 8..=8, &|_| vec!["INFO alpha ready"]);
+    let path = dir.join("d.json");
+    fs::write(&path, compared(&logs).to_string()).unwrap();
+    let report = String::from_utf8(ok(&["analyze", s(&path), "--backend", "mock"])).unwrap();
+    assert!(report.contains("New source: fresh, since 2026-12-08"), "{report}");
+}
+
+#[test]
+fn equal_paths_of_two_services_stay_apart() {
+    let dir = tmp("services");
+    fs::create_dir_all(dir.join("logs")).unwrap();
+    let days = ["2026-12-01", "2026-12-02", "2026-12-03", "2026-12-04"];
+    // one service gets slower; the other is slower anyway and would hide it
+    for (service, usual, last) in [("shop-api", 20, 200), ("shop-files", 900, 900)] {
+        let line = |day: &str, i: u32| {
+            let ms = if day == days[3] { last } else { usual };
+            format!(r#"{{"time":"{day}T10:00:{i:02}Z","method":"GET","path":"/health","status":200,"duration_ms":{ms}}}"#)
+        };
+        let lines: Vec<String> = days.iter().flat_map(|day| (0..30).map(move |i| line(day, i))).collect();
+        fs::write(dir.join(format!("logs/{service}.json")), lines.join("\n")).unwrap();
+    }
+    let d = compared(&dir.join("logs"));
+    assert!(has_signal(&flagged(&d, "shop-api GET /health 200"), "slower"));
+    assert_eq!(patterns(&d, "unchanged").iter().map(|p| p["pattern"].as_str().unwrap()).collect::<Vec<_>>(), ["shop-files GET /health 200"]);
+}
+
+#[test]
+fn summaries_of_an_older_version_are_left_out_and_reported() {
+    let dir = tmp("older");
+    ok(&["synth", s(&dir), "--seed", "1"]);
+    let days = dir.join("days");
+    ok(&["scan", s(&dir.join("logs")), "--by-day", s(&days)]);
+    let mut files: Vec<PathBuf> = fs::read_dir(&days).unwrap().map(|f| f.unwrap().path()).collect();
+    files.sort();
+    let age = |path: &Path| {
+        let mut summary: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        summary.as_object_mut().unwrap().remove("format").expect("a new summary says which format it has");
+        fs::write(path, summary.to_string()).unwrap();
+    };
+    files[..5].iter().for_each(|f| age(f));
+    let all: Vec<&str> = std::iter::once("diff").chain(files.iter().map(|f| s(f))).collect();
+    let d: Value = serde_json::from_slice(&ok(&all)).unwrap();
+    assert_eq!((&d["older_summaries"], &d["days_of_history"]), (&json!(5), &json!(files.len() - 6)));
+    let path = dir.join("d.json");
+    fs::write(&path, d.to_string()).unwrap();
+    let report = String::from_utf8(ok(&["analyze", s(&path), "--backend", "mock"])).unwrap();
+    assert!(report.contains("Warning: 5 summaries were made by an older version"), "{report}");
+    // a new scan replaces them, although they hold as many lines
+    ok(&["scan", s(&dir.join("logs")), "--by-day", s(&days)]);
+    let d: Value = serde_json::from_slice(&ok(&all)).unwrap();
+    assert_eq!((&d["older_summaries"], &d["days_of_history"]), (&Value::Null, &json!(files.len() - 1)));
+    files.iter().for_each(|f| age(f));
+    let none = logpipe(&all).output().unwrap();
+    assert!(!none.status.success() && String::from_utf8_lossy(&none.stderr).contains("older version"));
 }
 
 #[test]
@@ -785,7 +876,7 @@ fn errors_are_patterns_when_asked_for_and_masked_like_the_rest() {
     let summary: Value = serde_json::from_slice(&ok(&["scan", s(&log), "--errors"])).unwrap();
     let names: Vec<&String> = summary["patterns"].as_object().unwrap().keys().collect();
     assert_eq!(names.len(), 4, "{names:?}");
-    for part in ["app ERROR no mail to", PAY, "app ERROR charge refused", "web POST /checkout 502"] {
+    for part in ["app ERROR no mail to", PAY, "app ERROR charge refused", "app POST /checkout 502"] {
         assert!(names.iter().any(|n| n.starts_with(part)), "{part}: {names:?}");
     }
     assert_eq!(summary["already_reported"], json!({}));

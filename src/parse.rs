@@ -80,11 +80,22 @@ fn web(origin: &Origin, line: &str) -> Option<Parsed> {
     Some(Parsed::Event(Event {
         day: stamp.day,
         time: stamp.time,
-        pattern: format!("web {method} {} {status}", route(url, status)),
+        pattern: format!("{} {method} {} {status}", origin.source, route(url, status)),
         fields: vec![("ip".to_string(), ip.to_string())],
         seconds: seconds.filter(|s| s.is_finite() && *s >= 0.0),
         ..Event::default()
     }))
+}
+
+/// The status, if this is the pattern of a request: `<source> <METHOD> <route> <status>`.
+pub(crate) fn web_status(pattern: &str) -> Option<&str> {
+    let mut words = pattern.split(' ');
+    let (_, method, _, status) = (words.next()?, words.next()?, words.next()?, words.next()?);
+    let web = words.next().is_none()
+        && method.bytes().all(|b| b.is_ascii_uppercase())
+        && status.len() == 3
+        && status.bytes().all(|b| b.is_ascii_digit());
+    web.then_some(status)
 }
 
 pub(crate) fn route(url: &str, status: &str) -> String {
@@ -99,7 +110,8 @@ pub(crate) fn route(url: &str, status: &str) -> String {
             if s.starts_with("uuid:") || digits > 0 && (digits == s.len() || s.len() > 16) { "{id}" } else { s }
         })
         .collect();
-    segments.join("/").chars().take(80).collect()
+    let path: String = segments.join("/").chars().take(80).collect();
+    if path.contains(char::is_whitespace) { path.replace(char::is_whitespace, "%20") } else { path }
 }
 
 /// Words of a message; a quoted string, even after `key=`, is one word.
@@ -225,6 +237,18 @@ pub(crate) fn shape(message: &str) -> (String, Vec<(String, String)>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn web_patterns_name_their_source_and_can_be_told_apart() {
+        let line = "203.0.113.7 - - [01/Dec/2026:10:00:00 +0000] \"GET /health HTTP/1.1\" 200 5 \"-\" \"x\"";
+        assert_eq!(event("beta", line).pattern, "beta GET /health 200");
+        for (pattern, status) in [("beta GET /health 200", Some("200")), ("web POST {unknown} 404", Some("404")),
+                                  ("app INFO x", None), ("app INFO took long 200s", None), ("app ERROR a b", None),
+                                  ("app GET /a 200 more", None), ("app EXCEPTION E at f", None)] {
+            assert_eq!(web_status(pattern), status, "{pattern}");
+        }
+        assert_eq!(route("/a b\tc", "200"), "/a%20b%20c", "a pattern has four words");
+    }
 
     #[test]
     fn a_masked_uuid_is_a_value() {

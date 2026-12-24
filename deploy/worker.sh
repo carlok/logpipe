@@ -2,6 +2,7 @@
 # Once a day: summarise finished days into /state and put a digest of the newest one in /outbox.
 set -eu
 umask 077
+format=2 # FORMAT in src/stats.rs: summaries with another number cannot be compared
 at=${LOGPIPE_AT:-6} # UTC hour from which yesterday's logs count as complete
 
 run_once() {
@@ -10,7 +11,8 @@ run_once() {
   # after the first run, only recently written files can hold anything new
   recent=
   for last in /state/history/*.json; do :; done
-  if [ -e "$last" ]; then
+  # after an update that names patterns differently, everything still there is read again
+  if [ -e "$last" ] && [ "$(cat /state/format 2>/dev/null)" = "$format" ]; then
     # reaches back to the last day we have, however long this service was stopped
     last=$(date -u -d "$(basename "$last" .json)" +%s)
     recent="--modified-within $((($(date -u -d "$today" +%s) - last) / 86400 + 2))"
@@ -21,6 +23,7 @@ run_once() {
   if [ -e /state/names.txt ]; then names="--names /state/names.txt"; fi
   # shellcheck disable=SC2086
   logpipe scan /logs $recent $errors $names --by-day /state/history --before "$today" --key-file /state/key || return 1
+  echo "$format" > /state/format
 
   yesterday=$(date -u -d "$today - 1 day" +%F)
   if [ ! -e "/state/history/$yesterday.json" ]; then

@@ -34,6 +34,10 @@ gzip data/test/demo/logs/mail.log && mv data/test/demo/logs/mail.log.gz data/tes
 mkdir -p data/test/quiet/logs data/test/quiet/state data/test/quiet/outbox
 echo '2026-12-01T10:00:00Z INFO hello Anna Rossi' > data/test/quiet/logs/app.log
 echo 'anna rossi' > data/test/quiet/state/names.txt
+# a summary by an older version: everything must be read again, also files that have not changed for long
+mkdir data/test/quiet/state/history
+echo '{"keys":[],"patterns":{},"already_reported":{"2026-12-01":9},"unparsed":0}' > data/test/quiet/state/history/2026-12-01.json
+touch -t 202601010000 data/test/quiet/logs/app.log
 podman run -d --rm --name logpipe-test-quiet --network none -e LOGPIPE_AT=0 -v "$PWD/data/test/quiet/logs:/logs:ro" \
   -v "$PWD/data/test/quiet/state:/state" -v "$PWD/data/test/quiet/outbox:/outbox" localhost/logpipe-worker >/dev/null
 
@@ -55,9 +59,9 @@ ok "14 days of history, gzipped log read, no raw address past the worker"
 
 grep -q 'No readable log line' data/test/quiet/outbox/*.notice || fail "silent logs went unnoticed"
 ok "worker: says so when the logs go silent"
-grep -q 'hello' data/test/quiet/state/history/2026-12-01.json || fail "no summary of the quiet logs"
+grep -q 'hello' data/test/quiet/state/history/2026-12-01.json || fail "the older summary was not replaced"
 ! grep -qi 'rossi' data/test/quiet/state/history/2026-12-01.json || fail "a name in names.txt was not masked"
-ok "worker: masks the names in names.txt"
+ok "worker: masks the names in names.txt, replaces summaries of an older version"
 
 [ "$(in_service worker ls /sys/class/net | tr -d '[:space:]')" = lo ] || fail "the worker has a network"
 ok "worker: no network"
