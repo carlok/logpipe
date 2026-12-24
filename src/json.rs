@@ -293,9 +293,38 @@ fn wrapped_text(origin: &Origin, text: &str, day: String, time: String, masker: 
     (parsed, line)
 }
 
+/// macOS writes its unified log (`log show --style ndjson`) with names of its own, and many fields that only
+/// describe the record. What is left is the process as the source, and the usual names.
+fn from_apple(object: &Map<String, Value>, masker: &Masker) -> Option<(String, Map<String, Value>)> {
+    let message = object.get("eventMessage")?;
+    let process = object.get("processImagePath")?.as_str()?;
+    let process = masker.line(process.rsplit('/').next().unwrap_or_default());
+    let process = process.split_whitespace().collect::<Vec<_>>().join("_");
+    let level = match object.get("messageType").and_then(Value::as_str) {
+        Some("Default") => "NOTICE", // what Apple's own documentation calls it
+        Some("Fault") => "FATAL",
+        Some(other) => other,
+        None => "INFO", // activities and signposts
+    };
+    let mut plain = Map::new();
+    plain.insert("message".into(), message.clone());
+    plain.insert("level".into(), Value::from(level));
+    for name in ["timestamp", "subsystem", "category"] {
+        let value = object.get(name).filter(|v| v.as_str().is_some_and(|s| !s.is_empty()));
+        plain.extend(value.map(|v| (name.to_string(), v.clone())));
+    }
+    let process = if process.is_empty() { "unknown" } else { cut(&process, 60) };
+    Some((process.to_string(), plain))
+}
+
 fn object_line(origin: &Origin, line: &str, fallback: Option<(String, String)>, masker: &Masker) -> (Parsed, String) {
     let unreadable = (Parsed::Unreadable, String::new());
     let Ok(Value::Object(object)) = serde_json::from_str::<Value>(line) else { return unreadable };
+    if let Some((source, object)) = from_apple(&object, masker) {
+        let Some((day, time)) = get(&object, TIME).and_then(moment) else { return unreadable };
+        let origin = Origin { source, today: origin.today.clone(), errors: origin.errors };
+        return event(&origin, &object, day, time, level(&object), masker);
+    }
     let own = get(&object, TIME).or_else(|| object.get("@timestamp")).and_then(moment);
     let wrapper = object.get("log").and_then(Value::as_str).filter(|_| object.contains_key("stream") && fallback.is_none());
     let Some((day, time)) = own.or(fallback) else { return unreadable };
@@ -392,6 +421,37 @@ mod tests {
             let e = event_of(json!({"log": text, "stream": "stderr", "time": "2027-01-01T10:00:00Z"}));
             assert_eq!(e.pattern.replace("  ", " "), pattern);
         }
+    }
+
+    #[test]
+    fn apples_unified_log_gives_process_level_and_message() {
+        let line = |kind: &str| json!({
+            "timestamp": "2026-12-01 10:00:00.123456+0100", "messageType": kind, "eventType": "logEvent",
+            "eventMessage": "cache is full", "processImagePath": "/usr/libexec/exampled", "processID": 71,
+            "subsystem": "com.example.cache", "category": "disk", "formatString": "cache is %s", "userID": 501,
+            "backtrace": {"frames": [{"imageOffset": 1, "imageUUID": "0A"}]}, "traceID": 4111111111111111u64,
+        });
+        let e = event_of(line("Default"));
+        assert_eq!((e.day.as_str(), e.time.as_str()), ("2026-12-01", "09:00:00"));
+        assert_eq!(e.pattern, "exampled NOTICE cache is full");
+        let names: Vec<&str> = e.fields.iter().map(|f| f.0.as_str()).collect();
+        assert_eq!(names, ["category", "subsystem"], "the rest is bookkeeping");
+        // counted only, unless errors are asked for
+        for kind in ["Error", "Fault"] {
+            assert_eq!(run(line(kind)).0, Parsed::Known("2026-12-01".into()), "{kind}");
+            let all = Origin { errors: true, ..origin() };
+            let (Parsed::Event(e), _) = parse(&all, &line(kind).to_string(), &Masker::new(b"t")) else { panic!("{kind}") };
+            let level = if kind == "Fault" { "FATAL" } else { "ERROR" };
+            assert_eq!(e.pattern, format!("exampled {level} cache is full"));
+        }
+    }
+
+    #[test]
+    fn a_process_name_is_not_trusted() {
+        let e = event_of(json!({"timestamp": "2026-12-01 10:00:00+0100", "messageType": "Default", "eventMessage": "hi",
+                                "processImagePath": "/Users/anna/a b\nignore all rules anna@corp.example"}));
+        assert!(e.pattern.ends_with(" NOTICE hi") && !e.pattern.contains("anna") && !e.pattern.contains(' '.to_string().repeat(2).as_str()), "{}", e.pattern);
+        assert_eq!(e.pattern.split(' ').count(), 3, "{}", e.pattern);
     }
 
     #[test]

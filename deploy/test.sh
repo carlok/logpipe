@@ -83,6 +83,7 @@ ok "analyst: a failed call is not repeated ($(head -c 120 data/test/reports/2026
 podman run -d --rm --name logpipe-test-model --network logpipe-test_outside -v "$PWD/deploy/fake-model.js:/fake-model.js:ro" \
   localhost/logpipe-analyst node /fake-model.js >/dev/null
 echo key-for-the-test > data/test/secrets/LOGPIPE_API_KEY
+compose stop -t 1 analyst >/dev/null # it would fail once more as soon as the marker is gone
 rm data/test/reports/2026-12-23.failed
 export LOGPIPE_BACKEND=openai LOGPIPE_URL=http://logpipe-test-model:8080/v1 LOGPIPE_MODEL=fake
 compose up -d >/dev/null

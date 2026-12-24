@@ -61,7 +61,7 @@ Summaries from several hosts add up if they share a key file. `logpipe --help` l
 See a [sample report](docs/sample-report.txt).
 
 **Input:** text in about 20 time formats (syslog, nginx, Apache, log4j, logfmt, Android...), JSON lines, Docker and
-Kubernetes output, `.gz` and rotated files. Stack traces from Java, .NET, Python, JavaScript, Go, Rust, PHP and Ruby.
+Kubernetes output, the macOS system log (`log show --style ndjson`), `.gz` and rotated files. Stack traces from Java, .NET, Python, JavaScript, Go, Rust, PHP and Ruby.
 
 **Errors:** ERROR lines and 5xx responses are only counted, because an error tracker usually shows them. Without one, use
 `--errors` with `scan` and `run`, or `LOGPIPE_ERRORS=1 ./up.sh`. It can be switched at any time: errors are compared only
@@ -84,7 +84,7 @@ scores 0, Linux 30%. When the message must also be found inside the raw line, 77
 
 ## Limits
 
-- Masking is pattern matching. It misses names in free text, phone numbers and street addresses. Treat `data/` as
+- Masking is pattern matching. It hides the owner of a home folder, but misses names in free text, phone numbers and street addresses. Treat `data/` as
   sensitive, and decide whether masked excerpts may go to your model provider.
 - A fault that changes no count, speed or spread is invisible. This is a daily review, not an alarm.
 - A stack trace at the start of a file, with no dated line before it, counts as unreadable.

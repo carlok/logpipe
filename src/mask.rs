@@ -28,6 +28,8 @@ re!(EMAIL, r"[A-Za-z0-9_.%+-]+@([A-Za-z0-9.-]+\.[A-Za-z]{2,})");
 // in one piece, or in the groups printed on a card: other spaced numbers are dates and counters
 re!(CARD, r"(order=|item=)?\b(?:[2-6][0-9]{12,18}|[2-6][0-9]{3}([ -])[0-9]{4}[ -][0-9]{4}[ -][0-9]{1,7}|3[0-9]{3}[ -][0-9]{6}[ -][0-9]{5})\b");
 re!(IPV4, r"(Chrome/|Firefox/|Edg/|[0-9.])?\b(?:[0-9]{1,3}\.){3}[0-9]{1,3}\b");
+// a folder in /home needs something after it: `/home/index.html` is more likely a web page
+re!(HOME, r#"(/Users/|\\Users\\|/home/)([^/\\\s"':,;)]+)(/?)"#);
 re!(LONG_HEX, r"\b[A-Fa-f0-9]{24,}\b");
 
 #[derive(Clone)]
@@ -147,6 +149,15 @@ impl Masker {
         if line.contains('=') && line.contains(['?', '&']) {
             replace(&mut text, &QUERY, |c| format!("{}=<v>", &c[1]));
         }
+        if line.contains("Users") || line.contains("/home/") {
+            replace(&mut text, &HOME, |c| {
+                if &c[2] == "Shared" || c[2].starts_with('<') || (&c[1] == "/home/" && c[3].is_empty()) {
+                    c[0].to_string()
+                } else {
+                    format!("{}{}{}", &c[1], self.pseudonym("u", &c[2]), &c[3])
+                }
+            });
+        }
         if line.contains('@') {
             replace(&mut text, &EMAIL, |c| format!("<user>@{}", &c[1]));
         }
@@ -192,6 +203,18 @@ mod tests {
 
     fn mask(line: &str) -> String {
         Masker::new(b"test").line(line).into_owned()
+    }
+
+    #[test]
+    fn home_folders_do_not_name_their_owner() {
+        for line in ["open /Users/anna/Library/x.db", "open /home/anna/x", "file:///Users/anna/x", "in \"/Users/anna\"", r"C:\Users\anna\x"] {
+            let out = mask(line);
+            assert!(!out.contains("anna") && out.contains("u:"), "{out}");
+        }
+        for line in ["GET /home/index.html", "GET /users/42", "/Users/Shared/x"] {
+            assert_eq!(mask(line), line);
+        }
+        assert_eq!(mask("/Users/anna/a").split('/').nth(2), mask("x /Users/anna/b").split('/').nth(2));
     }
 
     #[test]
