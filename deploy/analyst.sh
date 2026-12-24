@@ -2,7 +2,7 @@
 # Has the model explain the newest digest. One attempt each: a failing call is never repeated by itself.
 set -eu
 umask 077
-for name in CLAUDE_CODE_OAUTH_TOKEN ANTHROPIC_API_KEY; do
+for name in CLAUDE_CODE_OAUTH_TOKEN ANTHROPIC_API_KEY LOGPIPE_API_KEY; do
   if [ -s "/run/secrets/$name" ]; then
     value=$(cat "/run/secrets/$name")
     export "$name=$value"
@@ -25,7 +25,8 @@ while :; do
   if [ -n "$newest" ]; then
     day=$(basename "$newest" .digest.json)
     if [ ! -e "/reports/$day.txt" ] && [ ! -e "/reports/$day.failed" ]; then
-      if logpipe analyze "$newest" --backend "${LOGPIPE_BACKEND:-claude}" --json "/reports/$day.json" \
+      if logpipe analyze "$newest" --backend "${LOGPIPE_BACKEND:-claude}" \
+        ${LOGPIPE_MODEL:+--model "$LOGPIPE_MODEL"} --max-prompt-kb "${LOGPIPE_MAX_PROMPT_KB:-80}" --json "/reports/$day.json" \
         > "/reports/.$day.tmp" 2> "/reports/.$day.err"; then
         mv "/reports/.$day.tmp" "/reports/$day.txt"
         rm -f "/reports/.$day.err"

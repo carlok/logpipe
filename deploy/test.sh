@@ -1,18 +1,18 @@
 #!/bin/sh
 # Builds everything in Podman and checks it end to end, with the offline model stand-in.
-# Needs network for the image build and for the two gateway checks. No model is called.
+# Needs network for the image build and for the gateway checks. No model is called.
 # It uses its own compose project (logpipe-test) and ./data/test, and removes both afterwards.
 set -eu
 cd "$(dirname "$0")/.."
 
 # no login in the test's secrets folder, so nothing here can spend money
 export LOGPIPE_DATA=./data/test LOGPIPE_LOGS=./data/test/demo/logs LOGPIPE_SECRETS=./data/test/secrets
-export LOGPIPE_BACKEND=mock-deepseek LOGPIPE_AT=0 LOGPIPE_POLL=1 LOGPIPE_ERRORS=1
+export LOGPIPE_BACKEND=mock LOGPIPE_AT=0 LOGPIPE_POLL=1 LOGPIPE_ERRORS=1
 compose() { podman compose -p logpipe-test "$@" 2>&1 | grep -v 'external compose provider' || true; }
 in_service() { podman compose -p logpipe-test exec -T "$@" 2>/dev/null; }
 fail() { echo "FAIL: $*" >&2; compose logs --tail 20 >&2; exit 1; }
 ok() { echo "ok: $*"; }
-cleanup() { podman rm -f -t 1 logpipe-test-quiet >/dev/null 2>&1 || true; compose down --timeout 3 >/dev/null; rm -rf ./data/test; }
+cleanup() { podman rm -f -t 1 logpipe-test-quiet logpipe-test-model >/dev/null 2>&1 || true; compose down --timeout 3 >/dev/null; rm -rf ./data/test; }
 trap cleanup EXIT
 
 podman build -q --target test -t localhost/logpipe-test . >/dev/null || { echo "FAIL: test image"; exit 1; }
@@ -78,4 +78,22 @@ sleep 4 # several polls
 tries=$(podman compose -p logpipe-test logs analyst 2>/dev/null | grep -c '2026-12-23 failed')
 [ "$tries" -eq 1 ] || fail "a failed call was tried $tries times"
 ok "analyst: a failed call is not repeated ($(head -c 120 data/test/reports/2026-12-23.failed | tr '\n' ' '))"
+
+# any other model server: the gateway must open for it, and close for the default one
+podman run -d --rm --name logpipe-test-model --network logpipe-test_outside -v "$PWD/deploy/fake-model.js:/fake-model.js:ro" \
+  localhost/logpipe-analyst node /fake-model.js >/dev/null
+echo key-for-the-test > data/test/secrets/LOGPIPE_API_KEY
+rm data/test/reports/2026-12-23.failed
+export LOGPIPE_BACKEND=openai LOGPIPE_URL=http://logpipe-test-model:8080/v1 LOGPIPE_MODEL=fake
+compose up -d >/dev/null
+i=0
+while [ ! -s "$report" ]; do
+  i=$((i + 1)); [ $i -lt 60 ] || fail "no report from the other model server: $(cat data/test/reports/*.failed 2>/dev/null)"
+  sleep 1
+done
+grep -q 'FAKE with key' "$report" || fail "the other model server did not get the key"
+! grep -rq key-for-the-test data/test/reports data/test/outbox || fail "the key was written down"
+ok "analyst: another model server answers through the gateway"
+in_service analyst node /usr/local/lib/logpipe/probe.js || fail "network isolation with another model server"
+ok "analyst: reaches that server only; the default one is closed"
 echo "all checks passed"

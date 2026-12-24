@@ -7,12 +7,12 @@ Rust command line tool. The README says what it does; this file says how to chan
     cargo test                                             # unit tests and tests/cli.rs, no network
     cargo clippy --all-targets -- -D warnings
     cargo run --release -- synth demo --seed 1             # logs with planted faults, answers in demo/truth.json
-    cargo run --release -- run demo/logs out --backend mock-deepseek
+    cargo run --release -- run demo/logs out --backend mock
     deploy/test.sh                                         # all of it in containers, end to end (Podman, slow)
     target/release/logpipe bench data/bench --explain Mac  # mistakes on one tuning system, after bench/run.sh
     bench/run.sh                                           # Loghub score (Podman, downloads 10 MB once)
 
-`analyze` and `run` call Claude, which costs money, unless given `--backend mock-deepseek`.
+`analyze` and `run` call Claude, which costs money, unless given `--backend mock`.
 
 ## Map
 
@@ -24,7 +24,8 @@ Rust command line tool. The README says what it does; this file says how to chan
 | `src/trace.rs` | stack traces |
 | `src/collapse.rs` | merges patterns that differ only by a name |
 | `src/stats.rs`, `src/diff.rs` | mergeable daily statistics; last day against history |
-| `src/analyst.rs` | prompt, model call, checks on the answer |
+| `src/analyst.rs` | prompt, Claude call, checks on the answer |
+| `src/openai.rs` | calls to servers with OpenAI's chat API |
 | `src/synth.rs`, `src/bench.rs` | synthetic logs and scoring; Loghub scoring |
 
 ## Rules
@@ -33,6 +34,7 @@ Rust command line tool. The README says what it does; this file says how to chan
 - Mask before anything is stored or sent. A new input path needs a test that no raw value reaches the summary.
 - The model gets no tools, its answer must pass the schema, and evidence must cite existing pattern ids.
 - Errors are left out by default and included with `--errors`; test both. The model's instructions differ (`src/analyst.rs`).
+- The digest goes to the configured server only: no redirects, no second provider, no retry of a failed answer.
 - Memory stays bounded whatever the input. The result must not depend on the number of threads.
 - Changing how patterns are named breaks users' mute lists and history: say so in the change.
 - Tune grouping only on the 8 systems in `TUNE` (`src/bench.rs`). Do not look at mistakes on the held-out ones.

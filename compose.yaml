@@ -8,6 +8,11 @@ x-locked-down: &locked
   security_opt: [no-new-privileges]
   restart: unless-stopped
 
+# claude, or openai for any server with OpenAI's chat API; the gateway lets only that server through
+x-model: &model
+  LOGPIPE_BACKEND: ${LOGPIPE_BACKEND:-claude}
+  LOGPIPE_URL: ${LOGPIPE_URL:-}
+
 services:
   worker:
     <<: *locked
@@ -31,7 +36,9 @@ services:
     depends_on: [gateway]
     environment:
       HTTPS_PROXY: http://gateway:8888
-      LOGPIPE_BACKEND: ${LOGPIPE_BACKEND:-claude}
+      <<: *model
+      LOGPIPE_MODEL: ${LOGPIPE_MODEL:-}
+      LOGPIPE_MAX_PROMPT_KB: ${LOGPIPE_MAX_PROMPT_KB:-80} # less for a model with a small context
       LOGPIPE_POLL: ${LOGPIPE_POLL:-30}
     tmpfs: [/tmp]
     volumes:
@@ -44,6 +51,8 @@ services:
     build: {context: ., dockerfile: Containerfile, target: gateway}
     image: localhost/logpipe-gateway
     networks: [inside, outside]
+    environment: *model
+    tmpfs: [/tmp]
 
 networks:
   inside: {internal: true}

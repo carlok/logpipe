@@ -12,7 +12,7 @@ What the project aims at. Steps 1, 2 and 4 exist, and part of 5 (muting); step 3
    remedy, how to test it. Code checks the form and that the ids exist.
 3. **Lab.** Reproduce the problem with synthetic data in a container, apply the remedy, show that the problem is gone. A
    finding that cannot be reproduced is labelled unproven.
-4. **Report.** At most 8 ranked findings as plain text. The best remedy is often a new alert rule: next time no model is
+4. **Report.** At most 10 ranked findings as plain text. The best remedy is often a new alert rule: next time no model is
    needed.
 5. **Memory.** A rejected finding is not raised again unless it grows. After a fix, later runs check that the pattern
    is gone.
@@ -25,7 +25,7 @@ It assumes the ordinary layer is in place: uptime checks, an error tracker, a fe
 | Risk | Control |
 |---|---|
 | Text in a log instructs the model | no tools; the answer must fit a schema; a planted instruction is part of the tests |
-| Data leaves through the answer or the network | containers without network, or with one allowed host; no live links in reports |
+| Data leaves through the answer or the network | containers without network, or with one allowed host and port; no live links in reports |
 | Personal data reaches the provider | masked first, with pseudonyms keyed per installation; masking misses things |
 | Production breaks | read-only access to logs, nothing else |
 | Runaway cost | bounded input and output, one call per day of logs, no automatic repeat after a failure |

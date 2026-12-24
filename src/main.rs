@@ -8,6 +8,7 @@ mod header;
 mod input;
 mod json;
 mod mask;
+mod openai;
 mod parse;
 mod scan;
 mod stats;
@@ -18,6 +19,8 @@ use clap::{Args, Parser, Subcommand};
 use mask::Masker;
 use serde::de::DeserializeOwned;
 use stats::Summary;
+use analyst::Backend;
+use clap::builder::{PossibleValue, PossibleValuesParser};
 use std::collections::BTreeSet;
 use std::fs;
 use std::io::{self, Read, Write};
@@ -57,10 +60,20 @@ struct ScanOptions {
 
 #[derive(Args)]
 struct ModelOptions {
-    #[arg(long, default_value = "claude", value_parser = ["claude", "mock-deepseek"])]
+    /// "claude" runs the claude command; "openai" asks any server with OpenAI's chat API, local ones included;
+    /// "mock" is an offline stand-in
+    #[arg(long, default_value = "claude", value_parser = PossibleValuesParser::new([
+        PossibleValue::new("claude"), PossibleValue::new("openai"), PossibleValue::new("mock").alias("mock-deepseek")]))]
     backend: String,
-    #[arg(long, default_value = "sonnet")]
-    model: String,
+    /// Model name (default for claude: sonnet; required for openai)
+    #[arg(long)]
+    model: Option<String>,
+    /// Address of the openai server, such as http://localhost:11434/v1 (or LOGPIPE_URL). A key goes in LOGPIPE_API_KEY
+    #[arg(long)]
+    url: Option<String>,
+    /// Largest prompt in kilobytes; about 3 bytes are a token. Less important patterns are left out to fit
+    #[arg(long, default_value_t = analyst::MAX_PROMPT_KB)]
+    max_prompt_kb: usize,
 }
 
 #[derive(Subcommand)]
@@ -260,10 +273,24 @@ fn merged(summaries: &[PathBuf], before: Option<&str>, mute: Option<&Path>) -> R
     diff::digest(&total, &muted(mute)?).ok_or_else(|| "nothing to compare: no readable log lines".into())
 }
 
+fn backend(options: &ModelOptions) -> Result<Backend> {
+    let from_env = |name: &str| std::env::var(name).ok().filter(|v| !v.is_empty());
+    Ok(match options.backend.as_str() {
+        "openai" => {
+            let url = options.url.clone().or_else(|| from_env("LOGPIPE_URL")).ok_or("--backend openai needs --url or LOGPIPE_URL")?;
+            let model = options.model.clone().ok_or("--backend openai needs --model")?;
+            Backend::OpenAi { server: openai::Server::new(&url, from_env("LOGPIPE_API_KEY"))?, model }
+        }
+        "claude" => Backend::Claude { model: options.model.clone().unwrap_or_else(|| "sonnet".into()) },
+        _ => Backend::Mock,
+    })
+}
+
 fn analyze(mut digest: diff::Digest, model: &ModelOptions, save: Option<&Path>) -> Result<String> {
-    analyst::fit(&mut digest);
+    let backend = backend(model)?;
+    analyst::fit(&mut digest, model.max_prompt_kb);
     let digest = &digest;
-    let analysis = analyst::analyze(digest, &model.backend, &model.model)?;
+    let analysis = analyst::analyze(digest, &backend, model.max_prompt_kb)?;
     if let Some(path) = save {
         write_private(path, &json(&analysis)?)?;
     }

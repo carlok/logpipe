@@ -461,7 +461,7 @@ fn run_picks_up_json_lines_files() {
         fs::write(dir.join("logs").join(name), format!("{line}\n")).unwrap();
     }
     let out = dir.join("out");
-    ok(&["run", s(&dir.join("logs")), s(&out), "--backend", "mock-deepseek"]);
+    ok(&["run", s(&dir.join("logs")), s(&out), "--backend", "mock"]);
     let d: Value = serde_json::from_slice(&fs::read(out.join("digest.json")).unwrap()).unwrap();
     assert_eq!(names(&d), ["a INFO one", "b INFO two", "c INFO three"]);
 }
@@ -568,7 +568,7 @@ fn muted_patterns_are_left_out_and_counted() {
     ok(&["diff", s(&summary), "--mute", s(&dir.join("missing.txt"))]);
     let digest = dir.join("d.json");
     fs::write(&digest, d.to_string()).unwrap();
-    let report = String::from_utf8(ok(&["analyze", s(&digest), "--backend", "mock-deepseek"])).unwrap();
+    let report = String::from_utf8(ok(&["analyze", s(&digest), "--backend", "mock"])).unwrap();
     assert!(report.contains("2 muted"), "{report}");
 }
 
@@ -815,7 +815,7 @@ fn the_report_says_that_errors_were_left_out() {
     scan_days(&dir, &week(1..=5), false);
     let digest = dir.join("d.json");
     fs::write(&digest, diff_days(&dir).to_string()).unwrap();
-    let report = String::from_utf8(ok(&["analyze", s(&digest), "--backend", "mock-deepseek"])).unwrap();
+    let report = String::from_utf8(ok(&["analyze", s(&digest), "--backend", "mock"])).unwrap();
     assert!(report.contains("2 error lines or 5xx responses were counted, not explained"), "{report}");
 }
 
@@ -834,4 +834,166 @@ fn synthetic_errors_are_planted_only_on_request() {
     let d = digest(&with, &["--errors"]);
     assert!(has_signal(&flagged(&d, "ERROR invoice not created"), "up"));
     assert!(has_signal(&flagged(&d, "EXCEPTION java.lang.NullPointerException at com.shop.Invoice.vatNumber"), "up"));
+}
+
+/// A chat server that gives these answers (status, body) in turn and hands back the requests it got: head and body.
+fn chat_server(answers: Vec<(u16, String)>) -> (String, std::thread::JoinHandle<Vec<(String, Value)>>) {
+    use std::io::{BufRead, BufReader, Read};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let url = format!("http://{}/v1", listener.local_addr().unwrap());
+    let served = std::thread::spawn(move || {
+        let mut seen = vec![];
+        for (status, body) in answers {
+            let started = std::time::Instant::now();
+            let stream = loop {
+                match listener.accept() {
+                    Ok((stream, _)) => break stream,
+                    Err(_) if started.elapsed().as_secs() < 5 => std::thread::sleep(std::time::Duration::from_millis(5)),
+                    Err(e) => panic!("nobody asked: {e}"),
+                }
+            };
+            stream.set_nonblocking(false).unwrap();
+            let mut reader = BufReader::new(stream);
+            let mut head = String::new();
+            while !head.ends_with("\r\n\r\n") {
+                assert!(reader.read_line(&mut head).unwrap() > 0, "request ended early");
+            }
+            let lower = head.to_lowercase();
+            let length = lower.split("content-length: ").nth(1).unwrap().lines().next().unwrap().trim().parse().unwrap();
+            let mut sent = vec![0; length];
+            reader.read_exact(&mut sent).unwrap();
+            seen.push((head, serde_json::from_slice(&sent).unwrap()));
+            let extra = if status == 302 { "Location: http://127.0.0.1:9/stolen\r\n" } else { "" };
+            write!(
+                reader.get_mut(),
+                "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\n{extra}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+        }
+        seen
+    });
+    (url, served)
+}
+
+fn chat_answer(content: &str, finish: &str, read: u64) -> (u16, String) {
+    let body = json!({"choices": [{"message": {"role": "assistant", "content": content}, "finish_reason": finish}],
+                      "usage": {"prompt_tokens": read, "completion_tokens": 50}});
+    (200, body.to_string())
+}
+
+fn ask(url: &str, key: Option<&str>) -> Output {
+    let mut command = logpipe(&["analyze", "-", "--backend", "openai", "--url", url, "--model", "local-model"]);
+    command.env_remove("LOGPIPE_API_KEY");
+    if let Some(key) = key {
+        command.env("LOGPIPE_API_KEY", key);
+    }
+    pipe(command, &small_digest())
+}
+
+fn text(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
+#[test]
+fn any_server_with_the_openai_chat_api_can_answer() {
+    let findings = json!({"notes": "", "findings": [finding("P001", "real", "s"), finding("P999", "made up", "s")]});
+    // a local model that thinks aloud and wraps its answer
+    let content = format!("<think>maybe {{this}}?</think>\nHere it is:\n```json\n{findings}\n```\n");
+    let (url, served) = chat_server(vec![chat_answer(&content, "stop", 2000)]);
+    let out = ask(&url, Some("key-for-the-test"));
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let report = text(&out.stdout);
+    assert!(report.contains("[High] real") && !report.contains("made up"), "{report}");
+    assert!(report.contains("local-model") && report.contains("2000 tokens read, 50 written"), "{report}");
+    assert!(!report.contains("Warning: the model read only"), "{report}");
+
+    let seen = served.join().unwrap();
+    let (head, body) = &seen[0];
+    assert!(head.starts_with("POST /v1/chat/completions "), "{head}");
+    assert!(head.to_lowercase().contains("authorization: bearer key-for-the-test"));
+    assert_eq!(body["model"], "local-model");
+    assert_eq!(body["response_format"]["type"], "json_schema");
+    assert!(body["max_tokens"].as_u64().is_some() && body.get("tools").is_none());
+    let (system, user) = (body["messages"][0]["content"].as_str().unwrap(), body["messages"][1]["content"].as_str().unwrap());
+    assert!(system.contains("how_to_test"), "servers that ignore the schema must still see it");
+    assert_eq!(user.matches("</log_data>").count(), 1, "log text must not close the data block");
+}
+
+#[test]
+fn servers_that_refuse_an_option_are_asked_without_it() {
+    let refusal = |what: &str| (400, json!({"error": {"message": format!("{what} is not supported")}}).to_string());
+    let quiet = json!({"findings": [], "notes": "quiet"}).to_string();
+    let (url, served) = chat_server(vec![
+        refusal("max_tokens is not supported, use max_completion_tokens: max_tokens"),
+        refusal("response_format json_schema"),
+        refusal("response_format json_object"),
+        chat_answer(&quiet, "stop", 2000),
+    ]);
+    let out = ask(&url, None);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let seen = served.join().unwrap();
+    let kinds: Vec<&Value> = seen.iter().map(|(_, b)| &b["response_format"]["type"]).collect();
+    assert_eq!(kinds, [&json!("json_schema"), &json!("json_schema"), &json!("json_object"), &Value::Null]);
+    assert!(seen[1].1.get("max_tokens").is_none() && seen[1].1["max_completion_tokens"].is_u64());
+    assert!(!seen[0].0.to_lowercase().contains("authorization"), "no key, no header");
+}
+
+#[test]
+fn a_model_that_saw_only_part_of_the_digest_is_called_out() {
+    let quiet = json!({"findings": [], "notes": "quiet"}).to_string();
+    let (url, served) = chat_server(vec![chat_answer(&quiet, "stop", 100)]);
+    let out = ask(&url, None);
+    served.join().unwrap();
+    assert!(text(&out.stdout).contains("Warning: the model read only 100 tokens"), "{}", text(&out.stdout));
+}
+
+#[test]
+fn failures_of_a_chat_server_are_reported_once_and_without_the_key() {
+    let key = "key-that-must-stay-secret";
+    for (answer, expected) in [
+        ((401, json!({"error": {"message": format!("bad key {key}")}}).to_string()), "401"),
+        ((500, "boom".to_string()), "500"),
+        ((302, String::new()), "302"),
+        (chat_answer("{\"findings\": [", "length", 2000), "cut off"),
+        (chat_answer("I cannot do that.", "stop", 2000), "no JSON"),
+        ((200, "not json".to_string()), "not a chat answer"),
+    ] {
+        let (url, served) = chat_server(vec![answer]);
+        let out = ask(&url, Some(key));
+        let error = text(&out.stderr);
+        assert!(!out.status.success() && error.contains(expected), "{expected}: {error}");
+        assert!(!error.contains(key), "{error}");
+        assert_eq!(served.join().unwrap().len(), 1);
+    }
+}
+
+#[test]
+fn a_key_is_never_sent_in_the_clear_and_settings_are_checked_first() {
+    let out = ask("http://models.example/v1", Some("k"));
+    assert!(text(&out.stderr).contains("https"), "{}", text(&out.stderr));
+    for url in ["ftp://x/v1", "models.example", "https://user:pw@models.example/v1"] {
+        let out = ask(url, None);
+        assert!(!out.status.success() && !text(&out.stderr).contains("pw@"), "{url}");
+    }
+    let mut command = logpipe(&["analyze", "-", "--backend", "openai"]);
+    command.env_remove("LOGPIPE_URL");
+    assert!(text(&pipe(command, &small_digest()).stderr).contains("--url"));
+    let command = logpipe(&["analyze", "-", "--backend", "openai", "--url", "http://127.0.0.1:9/v1"]);
+    assert!(text(&pipe(command, &small_digest()).stderr).contains("--model"));
+}
+
+#[test]
+fn the_prompt_can_be_made_to_fit_a_small_model() {
+    let dir = tmp("small-context");
+    ok(&["synth", s(&dir), "--seed", "1"]);
+    let d = digest(&dir, &[]);
+    let quiet = json!({"findings": [], "notes": "quiet"}).to_string();
+    let (url, served) = chat_server(vec![chat_answer(&quiet, "stop", 2000)]);
+    let args = ["analyze", "-", "--backend", "openai", "--url", &url, "--model", "m", "--max-prompt-kb", "5"];
+    let out = pipe(logpipe(&args), &d.to_string());
+    let sent = served.join().unwrap()[0].1["messages"][1]["content"].as_str().unwrap().len();
+    assert!((3_000..=5_000).contains(&sent), "{sent}");
+    assert!(text(&out.stdout).contains("patterns did not fit"));
 }

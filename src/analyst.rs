@@ -1,6 +1,7 @@
 //! Asks a model what looks wrong. The model gets no tools; its answer is checked before anyone reads it.
 
 use crate::diff::{Digest, about_errors};
+use crate::openai::Server;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::io::{Read, Write};
@@ -10,7 +11,7 @@ use std::time::{Duration, Instant};
 
 // What bounds a run's cost is the size of what goes in and the cap on what comes out (the CLI retries up to
 // 4 times). --max-budget-usd is only checked after a call: it stops further calls, not the one in flight.
-const MAX_PROMPT_BYTES: usize = 80_000;
+pub const MAX_PROMPT_KB: usize = 80;
 const MAX_OUTPUT_TOKENS: &str = "6000";
 const MAX_USD_PER_RUN: &str = "0.50";
 const TIMEOUT: Duration = Duration::from_secs(600);
@@ -84,6 +85,15 @@ pub struct Analysis {
     pub report: Report,
     pub rejected: usize,
     pub cost_usd: Option<f64>,
+    /// Who answered, and what it took
+    pub model: Option<String>,
+    pub warning: Option<String>,
+}
+
+pub enum Backend {
+    Claude { model: String },
+    OpenAi { server: Server, model: String },
+    Mock,
 }
 
 fn schema() -> Value {
@@ -101,18 +111,18 @@ fn schema() -> Value {
 }
 
 /// `<` is escaped so that log text cannot close the data block.
-fn prompt(digest: &Digest) -> Result<String, String> {
+fn prompt(digest: &Digest, max_kb: usize) -> Result<String, String> {
     let data = serde_json::to_string(digest).map_err(|e| e.to_string())?.replace('<', "\\u003c");
     let prompt = format!("<log_data>\n{data}\n</log_data>\nWhat should a person look at today?");
-    if prompt.len() > MAX_PROMPT_BYTES {
+    if prompt.len() > max_kb * 1000 {
         return Err(format!("prompt too large ({} bytes), no call made", prompt.len()));
     }
     Ok(prompt)
 }
 
 /// Drops the least important patterns until the prompt fits: a flood must not be able to prevent the report.
-pub fn fit(digest: &mut Digest) {
-    while prompt(digest).is_err() {
+pub fn fit(digest: &mut Digest, max_kb: usize) {
+    while prompt(digest, max_kb).is_err() {
         // the quietest unchanged pattern goes first; changed ones only when nothing else is left
         let list = if digest.unchanged.is_empty() { &mut digest.changed } else { &mut digest.unchanged };
         let Some(least) = list.iter().enumerate().min_by_key(|(_, e)| (about_errors(&e.pattern), e.today.max(e.usual))).map(|(i, _)| i) else { return };
@@ -131,8 +141,7 @@ fn drain(source: Option<impl Read + Send + 'static>) -> thread::JoinHandle<Strin
     })
 }
 
-fn call_claude(digest: &Digest, model: &str) -> Result<(Value, Option<f64>), String> {
-    let prompt = prompt(digest)?;
+fn call_claude(digest: &Digest, prompt: String, model: &str) -> Result<(Value, Option<f64>), String> {
     let program = std::env::var("LOGPIPE_CLAUDE").unwrap_or_else(|_| "claude".into());
     let empty = std::env::temp_dir().join(format!("logpipe-{}", std::process::id()));
     std::fs::create_dir_all(&empty).map_err(|e| e.to_string())?;
@@ -192,8 +201,8 @@ fn call_claude(digest: &Digest, model: &str) -> Result<(Value, Option<f64>), Str
     }
 }
 
-/// Stands in for a DeepSeek call: offline, free, and deliberately dumb.
-fn mock_deepseek(digest: &Digest) -> Value {
+/// Stands in for a model: offline, free, and deliberately dumb.
+fn mock(digest: &Digest) -> Value {
     let findings: Vec<Value> = digest
         .changed
         .iter()
@@ -240,14 +249,26 @@ pub fn validate(raw: &Value, digest: &Digest) -> Result<(Report, usize), String>
     Ok((Report { findings, notes }, rejected))
 }
 
-pub fn analyze(digest: &Digest, backend: &str, model: &str) -> Result<Analysis, String> {
-    let (raw, cost_usd) = match backend {
-        "claude" => call_claude(digest, model)?,
-        "mock-deepseek" => (mock_deepseek(digest), None),
-        other => return Err(format!("unknown backend {other}")),
+pub fn analyze(digest: &Digest, backend: &Backend, max_kb: usize) -> Result<Analysis, String> {
+    let prompt = prompt(digest, max_kb)?;
+    let (mut cost_usd, mut used, mut warning) = (None, None, None);
+    let raw = match backend {
+        Backend::Claude { model } => {
+            let (raw, cost) = call_claude(digest, prompt, model)?;
+            cost_usd = cost;
+            raw
+        }
+        Backend::OpenAi { server, model } => {
+            let answer = server.ask(model, &system(digest.errors_included), &prompt, &schema())?;
+            let tokens = answer.tokens.map_or(String::new(), |(read, written)| format!(" ({read} tokens read, {written} written)"));
+            used = Some(format!("{model}{tokens}"));
+            warning = answer.warning;
+            answer.json
+        }
+        Backend::Mock => mock(digest),
     };
     let (report, rejected) = validate(&raw, digest)?;
-    Ok(Analysis { report, rejected, cost_usd })
+    Ok(Analysis { report, rejected, cost_usd, model: used, warning })
 }
 
 /// Plain text on purpose: nothing here should ever become a link or an image.
@@ -269,6 +290,9 @@ pub fn render(analysis: &Analysis, digest: &Digest) -> String {
     if !analysis.report.notes.is_empty() {
         out += &format!("Notes: {}\n", analysis.report.notes);
     }
+    if let Some(warning) = &analysis.warning {
+        out += &format!("Warning: {warning}.\n");
+    }
     if digest.unparsed_lines > 0 {
         out += &format!("Warning: {} log lines could not be read and were ignored.\n", digest.unparsed_lines);
     }
@@ -284,6 +308,9 @@ pub fn render(analysis: &Analysis, digest: &Digest) -> String {
     }
     if analysis.rejected > 0 {
         out += &format!("Discarded {} finding(s) that were malformed or cited nothing real.\n", analysis.rejected);
+    }
+    if let Some(model) = &analysis.model {
+        out += &format!("Model: {}\n", clean(model));
     }
     out
 }
@@ -307,15 +334,14 @@ mod tests {
 
     #[test]
     fn an_oversized_prompt_is_refused_before_any_call() {
-        let error = call_claude(&digest(&"x".repeat(MAX_PROMPT_BYTES)), "sonnet").unwrap_err();
+        let error = analyze(&digest(&"x".repeat(MAX_PROMPT_KB * 1000)), &Backend::Mock, MAX_PROMPT_KB).unwrap_err();
         assert!(error.contains("too large"), "{error}");
     }
 
     #[test]
-    fn a_missing_shape_or_backend_is_an_error() {
+    fn a_missing_shape_is_an_error() {
         assert!(validate(&json!({"notes": ""}), &digest("p")).is_err());
         assert!(validate(&json!({"findings": []}), &digest("p")).is_err());
-        assert!(analyze(&digest("p"), "gpt", "x").is_err());
     }
 
     #[test]
@@ -336,7 +362,7 @@ mod tests {
     #[test]
     fn an_empty_report_says_so_and_warns_about_what_was_left_out() {
         let d = digest("p");
-        let analysis = analyze(&d, "mock-deepseek", "").unwrap();
+        let analysis = analyze(&d, &Backend::Mock, MAX_PROMPT_KB).unwrap();
         let text = render(&analysis, &d);
         assert!(text.contains("Nothing to report") && text.contains("3 patterns did not fit"));
     }
@@ -346,9 +372,9 @@ mod tests {
         let mut d = digest(&"<".repeat(200));
         let entry = serde_json::to_string(&d.unchanged[0]).unwrap();
         d.unchanged = (0..500).map(|_| serde_json::from_str(&entry).unwrap()).collect();
-        assert!(prompt(&d).is_err());
-        fit(&mut d);
-        assert!(prompt(&d).is_ok());
+        assert!(prompt(&d, MAX_PROMPT_KB).is_err());
+        fit(&mut d, MAX_PROMPT_KB);
+        assert!(prompt(&d, MAX_PROMPT_KB).is_ok());
         assert!(!d.unchanged.is_empty() && d.patterns_left_out == 3 + 500 - d.unchanged.len());
     }
 }

@@ -29,9 +29,10 @@ COPY deploy/probe.js /usr/local/lib/logpipe/probe.js
 ENV HOME=/tmp DISABLE_AUTOUPDATER=1
 CMD ["analyst.sh"]
 
-# the only way out, and only to the model API
+# the only way out, and only to the configured model server
 FROM docker.io/library/debian:trixie-slim AS gateway
 RUN apt-get update && apt-get install -y --no-install-recommends tinyproxy && rm -rf /var/lib/apt/lists/*
-COPY deploy/tinyproxy.conf deploy/allowed-hosts /etc/logpipe/
+COPY deploy/tinyproxy.conf /etc/logpipe/
+COPY --chmod=755 deploy/gateway.sh /usr/local/bin/gateway.sh
 USER tinyproxy
-CMD ["tinyproxy", "-d", "-c", "/etc/logpipe/tinyproxy.conf"]
+CMD ["gateway.sh"]
