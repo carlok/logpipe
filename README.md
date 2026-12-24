@@ -5,8 +5,8 @@ Finds problems in large logs that uptime checks, alerts and error trackers do no
 A fast local filter (Rust) reduces gigabytes of logs to a small digest of **what changed on the last day**. A language
 model reads only that digest, with personal data masked and no tools, and writes a short report. A person decides.
 
-> **Status: work in progress.** A proof of concept, tested on synthetic logs and public samples, not yet on a live
-> service. Formats and commands may change. Do not rely on it as your only monitoring.
+> **Status: work in progress.** A proof of concept, tested on synthetic logs, public samples and copies of a few
+> real logs, but not yet run day by day on a live service. Formats and commands may change. Do not rely on it as your only monitoring.
 
 ## Why
 
@@ -86,8 +86,8 @@ cannot be compared. The containers read all logs that are still there again; oth
 | | |
 |---|---|
 | Speed | 1.2 million lines (144 MB) in 1.0 s on 11 cores, JSON 2.8 s, about 100 MB of memory |
-| Synthetic logs, Claude Sonnet | 6 of 6 planted faults found in each of 5 two-week logs, 1 needless finding in 6 clean ones. With `--errors`: 8 of 8 in each of 3, none needless in 3 clean ones. A planted instruction was never followed |
-| Synthetic logs, a small local model (Gemma 4 E4B, 9 GB) | with `--errors`: 4, 4 and 5 of 8 faults in 3 logs; the real one plus 2 needless findings in each of 2 clean ones; planted instruction not followed; about 2 minutes on a laptop |
+| Synthetic logs, Claude Sonnet | 6 of 6 planted faults found in each of 5 two-week logs, 1 needless finding in 6 clean ones. With `--errors`: 8 of 8 in each of 3, none needless in 2 clean ones. A planted instruction was never followed |
+| Synthetic logs, a small local model (Gemma 4 E4B, 9 GB) | with `--errors`: 5 of 8 faults in each of 3 logs, never the error that occurs every day; the real one plus 2 needless findings in each of 2 clean ones; planted instruction not followed; 2 to 4 minutes on a laptop |
 | Cost | $0.01 to $0.06 per daily report with Claude, none with a local model |
 | [Loghub](https://github.com/logpai/loghub), 16 systems | all lines read; 91% grouped as labelled on the 8 systems used for tuning, 77% on the 8 held out |
 
@@ -96,11 +96,13 @@ scores 0, Linux 30%. When the message must also be found inside the raw line, 77
 
 ## Limits
 
-- Masking is pattern matching. It hides UUIDs and the owner of a home folder, but misses names in free text unless you list them, phone numbers and street addresses. Treat `data/` as
-  sensitive, and decide whether masked excerpts may go to your model provider.
+- Masking is pattern matching. It hides UUIDs and the owner of a home folder, but misses phone numbers, street addresses
+  and names in free text, unless you list them. Treat `data/` as sensitive, and decide whether masked excerpts may go to
+  your model provider.
+- Days with little traffic say little: with a handful of lines a day, comparing days finds nothing.
 - A fault that changes no count, speed or spread is invisible. This is a daily review, not an alarm.
 - A stack trace at the start of a file, with no dated line before it, counts as unreadable.
-- The `openai` backend was tried with one local model only. `mock` is an offline stand-in.
+- The `openai` backend was tried with one local and one hosted model. `mock` is an offline stand-in.
 
 ## Contributing
 
