@@ -23,6 +23,7 @@ services:
       LOGPIPE_AT: ${LOGPIPE_AT:-6}
       LOGPIPE_POLL: ${LOGPIPE_POLL:-300}
       LOGPIPE_ERRORS: ${LOGPIPE_ERRORS:-0} # 1: explain errors too, for services without an error tracker
+      LOGPIPE_MIN_LEVEL: ${LOGPIPE_MIN_LEVEL:-} # engine=WARNING,other=NOTICE: less from chatty logs
     volumes:
       - ${LOGPIPE_LOGS:-./data/logs}:/logs:ro
       - ${LOGPIPE_DATA:-./data}/state:/state

@@ -19,7 +19,7 @@ Ordered by what would hurt first on real, large logs.
 ## Done
 
 JSON, Docker, Kubernetes and macOS system log input. Isolated containers. Directories, rotated and gzipped logs. Time zones. About 20
-time formats. Stack traces. Merging patterns that differ only by a name. Muting. Masking listed names. Explaining errors on request. A notice when logs go
+time formats. Stack traces. Merging patterns that differ only by a name. Muting. A minimum level per source. Masking listed names. Explaining errors on request. A notice when logs go
 silent. Any model server with OpenAI's chat API, local ones included. Loghub benchmark.
 
 ## Deliberately not doing

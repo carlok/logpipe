@@ -1,6 +1,6 @@
 //! Compares the last day with the days before it and keeps what differs.
 
-use crate::header::is_error;
+use crate::header::{is_error, level, rank};
 use crate::parse::web_status;
 use crate::stats::{PatternDay, Summary};
 use serde::{Deserialize, Serialize};
@@ -59,6 +59,8 @@ pub struct Digest {
     pub patterns_left_out: usize,
     #[serde(default)]
     pub muted: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub below_level: Option<usize>,
     /// Summaries that could not be compared because their patterns have other names
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub older_summaries: Option<usize>,
@@ -180,17 +182,64 @@ fn enough_of(places: usize) -> impl FnMut(&Entry) -> bool {
     }
 }
 
+/// The least serious level to show, for one source or for all that have no rule of their own.
+#[derive(Default)]
+pub struct MinLevels {
+    all: usize,
+    by_source: BTreeMap<String, usize>,
+}
+
+impl MinLevels {
+    /// From rules such as `engine=WARNING` or `NOTICE`
+    pub fn new(rules: &[String]) -> Result<Self, String> {
+        let mut levels = Self::default();
+        for rule in rules {
+            let (source, name) = rule.rsplit_once('=').map_or((None, rule.as_str()), |(source, name)| (Some(source.trim()), name));
+            let least = level(name.trim()).ok_or_else(|| format!("minimum level {rule:?}: {name:?} is not a level such as WARNING"))?;
+            let least = rank(least).expect("every level has a rank");
+            if Some(least) > rank("ERROR") {
+                return Err(format!("minimum level {rule:?}: errors are never left out, so ERROR is the highest"));
+            }
+            match source {
+                Some("") => return Err(format!("minimum level {rule:?}: the source is missing")),
+                Some(source) => drop(levels.by_source.insert(source.to_string(), least)),
+                None => levels.all = least,
+            }
+        }
+        Ok(levels)
+    }
+
+    /// Requests and stack traces have no level, and errors are a matter of `--errors` alone.
+    fn hides(&self, pattern: &str) -> bool {
+        let mut words = pattern.split(' ');
+        let (Some(source), Some(level)) = (words.next(), words.next().and_then(rank)) else { return false };
+        level < *self.by_source.get(source).unwrap_or(&self.all) && !about_errors(pattern) && web_status(pattern).is_none()
+    }
+
+    /// Sources with a rule that no log has: probably a typing mistake.
+    pub fn unknown<'a>(&'a self, summary: &Summary) -> Vec<&'a str> {
+        let named = |source: &str| summary.patterns.keys().any(|name| name.split(' ').next() == Some(source));
+        self.by_source.keys().map(String::as_str).filter(|s| !summary.sources.contains_key(*s) && !named(s)).collect()
+    }
+}
+
 /// `None` when there is nothing to compare.
-pub fn digest(summary: &Summary, mute: &BTreeSet<String>) -> Option<Digest> {
+pub fn digest(summary: &Summary, mute: &BTreeSet<String>, levels: &MinLevels) -> Option<Digest> {
     let days: Vec<&str> = summary.days().into_iter().collect();
     let today = *days.last()?;
     let errors_included = summary.error_days.contains(today);
     let with_errors: Vec<&str> = days.iter().copied().filter(|d| summary.error_days.contains(*d)).collect();
     let all_days = days.len();
     let (mut changed, mut unchanged, mut muted) = (vec![], vec![], 0);
+    let mut below = 0;
     for (number, (name, by_day)) in summary.patterns.iter().enumerate() {
         if mute.contains(name) {
             muted += 1;
+            continue;
+        }
+        // here and not while reading: older summaries, made without the rule, stay comparable
+        if levels.hides(name) {
+            below += 1;
             continue;
         }
         // days whose errors were only counted say nothing about them
@@ -284,6 +333,7 @@ pub fn digest(summary: &Summary, mute: &BTreeSet<String>) -> Option<Digest> {
         unchanged,
         patterns_left_out: left_out,
         muted,
+        below_level: (below > 0).then_some(below),
         older_summaries: None,
         errors_included,
         already_reported: summary.already_reported.get(today).copied().unwrap_or(0),
@@ -344,7 +394,7 @@ mod tests {
 
     #[test]
     fn an_empty_summary_has_no_digest() {
-        assert!(digest(&Summary::default(), &BTreeSet::new()).is_none());
+        assert!(digest(&Summary::default(), &BTreeSet::new(), &MinLevels::default()).is_none());
     }
 
     #[test]
@@ -360,13 +410,13 @@ mod tests {
             summary.patterns.insert(format!("chatty INFO steady {i}"), days(&[(14, 900), (15, 900), (16, 900), (17, 900), (18, 900)]));
             summary.patterns.insert(format!("chatty INFO rising {i}"), days(&[(14, 100), (15, 100), (16, 100), (17, 100), (18, 9000)]));
         }
-        let alone = digest(&summary, &BTreeSet::new()).unwrap();
+        let alone = digest(&summary, &BTreeSet::new(), &MinLevels::default()).unwrap();
         assert_eq!((alone.changed.len(), alone.unchanged.len()), (MAX_CHANGED, MAX_UNCHANGED), "no place stays empty");
         for i in 0..12 {
             summary.patterns.insert(format!("quiet INFO steady {i}"), days(&[(14, 20), (15, 20), (16, 20), (17, 20), (18, 20)]));
             summary.patterns.insert(format!("quiet INFO rising {i}"), days(&[(14, 20), (15, 20), (16, 20), (17, 20), (18, 60)]));
         }
-        let both = digest(&summary, &BTreeSet::new()).unwrap();
+        let both = digest(&summary, &BTreeSet::new(), &MinLevels::default()).unwrap();
         for (list, all) in [(&both.changed, MAX_CHANGED), (&both.unchanged, MAX_UNCHANGED)] {
             assert_eq!(list.len(), all);
             assert_eq!(list.iter().filter(|e| e.pattern.starts_with("quiet")).count(), 12.min(all / 3));
@@ -381,7 +431,7 @@ mod tests {
             summary.patterns.insert(format!("junk{i}"), days(&[(18, 5000)]));
         }
         summary.patterns.insert("orders".into(), days(&[(14, 40), (15, 41), (16, 39), (17, 40), (18, 5)]));
-        let digest = digest(&summary, &BTreeSet::new()).unwrap();
+        let digest = digest(&summary, &BTreeSet::new(), &MinLevels::default()).unwrap();
         assert!(digest.changed.iter().any(|e| e.pattern == "orders"));
         assert_eq!(digest.changed.len() + digest.unchanged.len() + digest.patterns_left_out, 101);
     }

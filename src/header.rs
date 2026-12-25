@@ -59,6 +59,13 @@ pub fn level(word: &str) -> Option<&'static str> {
     LEVELS.iter().find(|(name, _)| name.eq_ignore_ascii_case(word)).map(|(_, level)| *level)
 }
 
+/// The levels as patterns name them, from the least to the most serious
+const ORDER: [&str; 8] = ["TRACE", "DEBUG", "INFO", "NOTICE", "WARNING", "ERROR", "CRITICAL", "FATAL"];
+
+pub fn rank(level: &str) -> Option<usize> {
+    ORDER.iter().position(|l| *l == level)
+}
+
 /// Levels an error tracker is assumed to show already.
 pub fn is_error(level: &str) -> bool {
     matches!(level, "ERROR" | "CRITICAL" | "FATAL")

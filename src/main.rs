@@ -100,6 +100,10 @@ enum Command {
         /// File with patterns to leave out, one a line, as the report prints them
         #[arg(long)]
         mute: Option<PathBuf>,
+        /// Leave out what is less serious than LEVEL: "WARNING" for all logs, "engine=WARNING" for one, several with commas.
+        /// Errors, requests and stack traces stay
+        #[arg(long, value_name = "[SOURCE=]LEVEL", value_delimiter = ',')]
+        min_level: Vec<String>,
     },
     /// Ask the model about a digest ("-" for standard input) and print the report
     Analyze {
@@ -114,6 +118,10 @@ enum Command {
     Run {
         logs: PathBuf,
         out: PathBuf,
+        /// Leave out what is less serious than LEVEL: "WARNING" for all logs, "engine=WARNING" for one, several with commas.
+        /// Errors, requests and stack traces stay
+        #[arg(long, value_name = "[SOURCE=]LEVEL", value_delimiter = ',')]
+        min_level: Vec<String>,
         #[command(flatten)]
         scan: ScanOptions,
         #[command(flatten)]
@@ -272,7 +280,14 @@ fn muted(path: Option<&Path>) -> Result<BTreeSet<String>> {
     Ok(read(path)?.lines().map(bare).filter(|l| !l.is_empty() && !l.starts_with('#')).collect())
 }
 
-fn merged(summaries: &[PathBuf], before: Option<&str>, mute: Option<&Path>) -> Result<diff::Digest> {
+fn compare(summary: &Summary, mute: &BTreeSet<String>, levels: &diff::MinLevels) -> Result<diff::Digest> {
+    for source in levels.unknown(summary) {
+        eprintln!("warning: minimum level: no log is named {source}; use the first word of its patterns");
+    }
+    diff::digest(summary, mute, levels).ok_or_else(|| "nothing to compare: no readable log lines".into())
+}
+
+fn merged(summaries: &[PathBuf], before: Option<&str>, mute: Option<&Path>, levels: &diff::MinLevels) -> Result<diff::Digest> {
     let mut total = Summary::default();
     let mut older = 0;
     for path in summaries {
@@ -293,7 +308,7 @@ fn merged(summaries: &[PathBuf], before: Option<&str>, mute: Option<&Path>) -> R
         total.retain_days(|day| day < cutoff.as_str());
     }
     total.collapse();
-    let digest = diff::digest(&total, &muted(mute)?).ok_or("nothing to compare: no readable log lines")?;
+    let digest = compare(&total, &muted(mute)?, levels)?;
     Ok(diff::Digest { older_summaries: (older > 0).then_some(older), ..digest })
 }
 
@@ -334,15 +349,18 @@ fn execute(command: Command) -> Result<String> {
                 None => json(&summary),
             }
         }
-        Command::Diff { summaries, before, mute } => json(&merged(&summaries, before.as_deref(), mute.as_deref())?),
+        Command::Diff { summaries, before, mute, min_level } => {
+            json(&merged(&summaries, before.as_deref(), mute.as_deref(), &diff::MinLevels::new(&min_level)?)?)
+        }
         Command::Analyze { digest, json: save, model } => analyze(read_json(&digest)?, &model, save.as_deref()),
-        Command::Run { logs, out, scan, model } => {
+        Command::Run { logs, out, min_level, scan, model } => {
+            let levels = diff::MinLevels::new(&min_level)?;
             let files = input::files(std::slice::from_ref(&logs), scan.modified_within)?;
             if files.is_empty() {
                 return Err(format!("no log files (.log, .jsonl, .ndjson, .json) in {}", logs.display()));
             }
             named(&out, fs::create_dir_all(&out))?;
-            let digest = diff::digest(&scan_files(&files, &scan)?, &BTreeSet::new()).ok_or("nothing to compare: no readable log lines")?;
+            let digest = compare(&scan_files(&files, &scan)?, &BTreeSet::new(), &levels)?;
             write_private(&out.join("digest.json"), &json(&digest)?)?;
             let text = analyze(digest, &model, Some(&out.join("report.json")))?;
             write_private(&out.join("report.txt"), &text)?;

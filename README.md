@@ -78,6 +78,11 @@ before a name was listed keep it.
 
 **Muting:** copy pattern lines from a report into `data/state/muted.txt`.
 
+**Minimum level:** `--min-level engine=WARNING` with `diff` and `run`, or `LOGPIPE_MIN_LEVEL=engine=WARNING ./up.sh`, leaves
+out what a chatty log says below that level. Without a name it applies to all logs; separate several with commas. The name is
+the first word of the log's patterns. Lines without a level count as INFO. Errors, requests and stack traces stay. It can be
+switched at any time, but a log whose lines are all left out can also stop unnoticed.
+
 **Updating from 0.1:** patterns are named differently (`web GET /x 200` now starts with the log's name), so older summaries
 cannot be compared. The containers read all logs that are still there again; otherwise, scan again. Check `muted.txt`.
 

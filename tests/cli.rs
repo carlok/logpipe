@@ -572,6 +572,69 @@ fn muted_patterns_are_left_out_and_counted() {
     assert!(report.contains("2 muted"), "{report}");
 }
 
+#[test]
+fn a_chatty_source_can_be_limited_to_a_minimum_level() {
+    let dir = tmp("min-level");
+    let logs = dir.join("logs");
+    fs::create_dir_all(&logs).unwrap();
+    let (mut engine, mut app) = (String::new(), String::new());
+    for day in 1..=6 {
+        for verb in ["created", "updated", "archived", "queued"] {
+            for noun in ["report", "invoice", "order", "ticket", "coupon", "review", "profile"] {
+                engine += &format!("2026-12-0{day}T10:00:00Z INFO {verb} the {noun} after checking\n");
+            }
+        }
+        for line in ["DEBUG cache hit", "NOTICE config read", "WARN disk nearly full", "ERROR write failed"] {
+            engine += &format!("2026-12-0{day}T11:00:00Z {line}\n");
+        }
+        // TRACE is a method here, not a level
+        engine += &format!("192.0.2.1 - - [0{day}/Dec/2026:10:00:00 +0000] \"TRACE /probe HTTP/1.1\" 200 5 \"-\" \"-\"\n");
+        engine += &format!("2026-12-0{day}T12:00:00Z INFO giving up\njava.lang.Error: no\n\tat com.shop.Pay.charge(Pay.java:42)\n");
+        app += &format!("2026-12-0{day}T10:00:00Z INFO order stored\n2026-12-0{day}T10:00:00Z DEBUG cache hit\n");
+    }
+    fs::write(logs.join("engine.log"), engine).unwrap();
+    fs::write(logs.join("app.log"), app).unwrap();
+    let summary = dir.join("s.json");
+    let scan = |extra: &[&str]| fs::write(&summary, ok(&[&["scan", s(&logs)], extra].concat())).unwrap();
+    let diff = |extra: &[&str]| -> Value { serde_json::from_slice(&ok(&[&["diff", s(&summary)], extra].concat())).unwrap() };
+    scan(&["--errors"]);
+    let all = diff(&[]);
+    assert_eq!((names(&all).len(), &all["below_level"]), (37, &Value::Null));
+
+    let d = diff(&["--min-level", "engine=warn"]);
+    let kept = ["app DEBUG cache hit", "app INFO order stored", "engine ERROR write failed", "engine EXCEPTION", "engine TRACE /probe 200", "engine WARNING disk nearly full"];
+    let left = names(&d);
+    assert!(left.len() == kept.len() && left.iter().zip(kept).all(|(name, start)| name.starts_with(start)), "{left:?}");
+    assert_eq!((&d["below_level"], &d["patterns_left_out"], &d["days_of_history"]), (&json!(31), &json!(0), &json!(5)));
+    // the same entries, not only the same names: ids stay valid too
+    assert!(patterns(&d, "unchanged").iter().all(|p| patterns(&all, "unchanged").contains(p)));
+
+    // for all sources, and an exception to it; errors are never affected
+    let left = names(&diff(&["--min-level", "error,app=INFO"]));
+    assert!(left.contains(&"app INFO order stored".into()) && left.contains(&"engine ERROR write failed".into()), "{left:?}");
+    assert!(!left.iter().any(|p| p.contains("DEBUG") || p.contains("WARNING")), "{left:?}");
+    assert_eq!(left, names(&diff(&["--min-level", "app=INFO", "--min-level", "error"])));
+
+    // without --errors they are still counted
+    scan(&[]);
+    assert_eq!(diff(&["--min-level", "engine=WARNING"])["already_reported"], 1);
+
+    let digest = dir.join("d.json");
+    fs::write(&digest, d.to_string()).unwrap();
+    let report = String::from_utf8(ok(&["analyze", s(&digest), "--backend", "mock"])).unwrap();
+    assert!(report.contains("31 pattern(s) below the minimum level not shown"), "{report}");
+    let report = String::from_utf8(ok(&["run", s(&logs), s(&dir.join("out")), "--backend", "mock", "--min-level", "engine=WARNING"])).unwrap();
+    assert!(report.contains("below the minimum level"), "{report}");
+
+    // a mistake must not go unnoticed
+    for (wrong, part) in [("engine=LOUD", "LOUD"), ("engine=FATAL", "errors"), ("=INFO", "source"), ("", "level")] {
+        let out = logpipe(&["diff", s(&summary), "--min-level", wrong]).output().unwrap();
+        assert!(!out.status.success() && String::from_utf8_lossy(&out.stderr).contains(part), "{wrong}: {out:?}");
+    }
+    let typo = logpipe(&["diff", s(&summary), "--min-level", "engin=WARNING"]).output().unwrap();
+    assert!(typo.status.success() && String::from_utf8_lossy(&typo.stderr).contains("no log is named engin"));
+}
+
 /// scan + diff over a directory
 fn compared(logs: &Path) -> Value {
     let summary = logs.with_extension("summary");

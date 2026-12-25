@@ -340,6 +340,9 @@ pub fn render(analysis: &Analysis, digest: &Digest) -> String {
     if digest.muted > 0 {
         out += &format!("{} muted pattern(s) not shown.\n", digest.muted);
     }
+    if let Some(below) = digest.below_level {
+        out += &format!("{below} pattern(s) below the minimum level not shown.\n");
+    }
     if analysis.rejected > 0 {
         out += &format!("Discarded {} finding(s) that were malformed or cited nothing real.\n", analysis.rejected);
     }

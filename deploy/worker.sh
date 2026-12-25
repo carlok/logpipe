@@ -39,7 +39,7 @@ run_once() {
   day=$(basename "$newest" .json)
   # one digest, so one model call, per day of logs
   [ ! -e "/outbox/$day.digest.json" ] || { echo "worker: nothing newer than $day"; return 0; }
-  logpipe diff "$@" --mute /state/muted.txt > /outbox/.digest.tmp || return 1
+  logpipe diff "$@" --mute /state/muted.txt ${LOGPIPE_MIN_LEVEL:+--min-level "$LOGPIPE_MIN_LEVEL"} > /outbox/.digest.tmp || return 1
   mv /outbox/.digest.tmp "/outbox/$day.digest.json"
   echo "worker: digest for $day"
 }
